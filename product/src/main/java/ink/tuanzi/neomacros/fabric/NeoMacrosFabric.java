@@ -83,6 +83,7 @@ public final class NeoMacrosFabric implements ClientModInitializer {
     private static ink.tuanzi.neomacros.fabric.web.WebService webService;
     private static ink.tuanzi.neomacros.fabric.mcp.McpService mcpService;
     private static ink.tuanzi.neomacros.fabric.web.WebRuntime webRuntime;
+    private static ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService marketplaceService;
     private static ink.tuanzi.neomacros.fabric.update.UpdateChecker updateChecker;
 
     /**
@@ -516,6 +517,43 @@ public final class NeoMacrosFabric implements ClientModInitializer {
 
         modules = new ModuleManager(runtime, registry, viewResolver, macrosDir,
                 message -> LOGGER.warn("neomacros scripts: {}", message));
+        modules.withMigrationListener((oldName, newName, packageId, oldFolder, newFolder) -> {
+            LOGGER.info("neomacros: migrated legacy macro '{}' ({}) -> '{}'",
+                    oldName, oldFolder.getFileName(), packageId);
+            if (!oldName.equals(newName)) {
+                boolean configDirty = false;
+                if (options.autoload.containsKey(oldName)) {
+                    var nextAutoload = new java.util.LinkedHashMap<>(options.autoload);
+                    Boolean val = nextAutoload.remove(oldName);
+                    nextAutoload.putIfAbsent(newName, val);
+                    options.autoload = nextAutoload;
+                    configDirty = true;
+                }
+                if (options.keybinds.containsKey(oldName)) {
+                    var nextKeybinds = new java.util.LinkedHashMap<>(options.keybinds);
+                    String val = nextKeybinds.remove(oldName);
+                    nextKeybinds.putIfAbsent(newName, val);
+                    options.keybinds = nextKeybinds;
+                    configDirty = true;
+                }
+                if (configDirty) {
+                    configManager.save();
+                }
+                Path storageDir = configDir.resolve("storage");
+                Path oldStorage = storageDir.resolve(
+                        ink.tuanzi.neomacros.core.storage.ModuleStorage.fileNameFor(oldName));
+                Path newStorage = storageDir.resolve(
+                        ink.tuanzi.neomacros.core.storage.ModuleStorage.fileNameFor(newName));
+                if (Files.isRegularFile(oldStorage) && !Files.exists(newStorage)) {
+                    try {
+                        Files.move(oldStorage, newStorage);
+                    } catch (IOException e) {
+                        LOGGER.warn("neomacros: cannot migrate storage '{}' -> '{}': {}",
+                                oldStorage.getFileName(), newStorage.getFileName(), e.getMessage());
+                    }
+                }
+            }
+        });
         modules.withEventCatalog(catalog);
         // Task manager: one task per macro activation, enriched with session
         // metadata captured on the main thread at start.
@@ -578,11 +616,21 @@ public final class NeoMacrosFabric implements ClientModInitializer {
                 message -> LOGGER.warn("neomacros web-pairing: {}", message));
         var pairingRequests = new ink.tuanzi.neomacros.fabric.web.pair.PairingRequests(
                 System::currentTimeMillis);
+        var marketplaceSources = new ink.tuanzi.neomacros.fabric.marketplace.MarketplaceSourceStore(
+                configDir.resolve("marketplace-sources.json"),
+                message -> LOGGER.warn("neomacros marketplace-sources: {}", message));
+        var marketplaceInstalled = new ink.tuanzi.neomacros.fabric.marketplace.InstalledScriptStore(
+                configDir.resolve("marketplace-installed.json"),
+                message -> LOGGER.warn("neomacros marketplace-installed: {}", message));
+        marketplaceService = new ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService(
+                marketplaceSources, marketplaceInstalled, () -> options.marketplace,
+                configDir.resolve(".marketplace-tmp"), webRuntime, webRuntime);
+        webRuntime.marketplace(marketplaceService);
         webService = new ink.tuanzi.neomacros.fabric.web.WebService(
                 webRuntime, webRuntime, devices, pairingStore, pairingRequests,
                 () -> options.web.listen, () -> options.web.port,
                 () -> options.web.panelUrl, () -> options.web.allowedOrigins, panelEvents,
-                webRuntime.memoryCenter());
+                webRuntime.memoryCenter(), marketplaceService);
         // Tokenless pairing prompts: each new request renders one chat line
         // with clickable approve/trust/deny commands (the trust-prompt idiom).
         webService.onPairRequest(request ->
@@ -625,6 +673,9 @@ public final class NeoMacrosFabric implements ClientModInitializer {
             updateChecker.stop();
             mcpService.stop();
             webService.stop();
+            if (marketplaceService != null) {
+                marketplaceService.close();
+            }
             webService.saveDevices();
             configManager.save();
         });

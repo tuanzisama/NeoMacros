@@ -120,8 +120,8 @@ class WebApiIntegrationTest {
 
         @Override
         public StateSnapshot snapshot() {
-            var macro = new MacroView("event/auto-welcome", ink.tuanzi.neomacros.fabric.web.v1
-                    .MacroCategory.event, "auto-welcome", "1.0.0", "you",
+            var macro = new MacroView("event/you.auto_welcome", "you.auto_welcome",
+                    ink.tuanzi.neomacros.fabric.web.v1.MacroCategory.event, "auto_welcome", "1.0.0", "you",
                     ink.tuanzi.neomacros.fabric.web.v1.MacroLifecycle.world,
                     true, false, null, List.of(), List.of(), List.of(), null);
             return new StateSnapshot(List.of(macro),
@@ -141,7 +141,7 @@ class WebApiIntegrationTest {
                 throw ApiError.notFound("unknown action: " + action);
             }
             actions.add(id + ":" + action);
-            return new MacroView(id, ink.tuanzi.neomacros.fabric.web.v1.MacroCategory.event,
+            return new MacroView(id, "you.auto_welcome", ink.tuanzi.neomacros.fabric.web.v1.MacroCategory.event,
                     id.contains("/") ? id.substring(id.indexOf('/') + 1) : id,
                     "1.0.0", "you", ink.tuanzi.neomacros.fabric.web.v1.MacroLifecycle.world,
                     true, true, null, List.of(), List.of(), List.of(), null);
@@ -214,13 +214,14 @@ class WebApiIntegrationTest {
         }
 
         @Override
-        public MacroView createMacro(String category, String name, String description) {
+        public MacroView createMacro(String category, String author, String name, String description) {
             if (failure != null) {
                 throw failure;
             }
-            return new MacroView(category + "/" + name,
+            String pkgId = author + "." + name;
+            return new MacroView(category + "/" + pkgId, pkgId,
                     ink.tuanzi.neomacros.fabric.web.v1.MacroCategory.event,
-                    name, "0.0.1", "your-name",
+                    name, "0.0.1", author,
                     ink.tuanzi.neomacros.fabric.web.v1.MacroLifecycle.world,
                     true, false, null, List.of(), List.of(), List.of(), null);
         }
@@ -231,9 +232,10 @@ class WebApiIntegrationTest {
                 throw failure;
             }
             macroMoves.add(from + "->" + to);
-            return new MacroView(to + "/" + (from.contains("/") ? from.substring(from.indexOf('/') + 1) : from),
+            String pkg = from.contains("/") ? from.substring(from.indexOf('/') + 1) : from;
+            return new MacroView(to + "/" + pkg, pkg,
                     ink.tuanzi.neomacros.fabric.web.v1.MacroCategory.event,
-                    from.contains("/") ? from.substring(from.indexOf('/') + 1) : from,
+                    pkg,
                     "1.0.0", "you", ink.tuanzi.neomacros.fabric.web.v1.MacroLifecycle.world,
                     true, false, null, List.of(), List.of(), List.of(), null);
         }
@@ -449,8 +451,10 @@ class WebApiIntegrationTest {
         HttpResponse<String> ok = signed("GET", "/api/v1/state", new byte[0]);
         assertEquals(200, ok.statusCode());
         JsonObject state = JsonParser.parseString(ok.body()).getAsJsonObject();
-        assertEquals("event/auto-welcome",
+        assertEquals("event/you.auto_welcome",
                 state.getAsJsonArray("macros").get(0).getAsJsonObject().get("id").getAsString());
+        assertEquals("you.auto_welcome",
+                state.getAsJsonArray("macros").get(0).getAsJsonObject().get("packageId").getAsString());
         assertTrue(state.getAsJsonObject("server").has("port"));
 
         // An unsigned request is an authentication failure (backoff follows;
@@ -1388,12 +1392,14 @@ class WebApiIntegrationTest {
     @Test
     void macroCreateServesTheScaffoldView() throws Exception {
         start(DIRECT);
-        byte[] body = Jsons.stringify(Map.of("category", "event", "name", "shop-reporter"))
+        byte[] body = Jsons.stringify(Map.of(
+                        "category", "event", "author", "tuanzi", "name", "shop_reporter"))
                 .getBytes(StandardCharsets.UTF_8);
         HttpResponse<String> response = signed("POST", "/api/v1/macros", body);
         assertEquals(200, response.statusCode());
         JsonObject view = JsonParser.parseString(response.body()).getAsJsonObject();
-        assertEquals("event/shop-reporter", view.get("id").getAsString());
+        assertEquals("event/tuanzi.shop_reporter", view.get("id").getAsString());
+        assertEquals("tuanzi.shop_reporter", view.get("packageId").getAsString());
         assertEquals("0.0.1", view.get("version").getAsString());
     }
 

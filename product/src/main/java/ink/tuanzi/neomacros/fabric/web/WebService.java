@@ -64,6 +64,7 @@ public final class WebService {
     private final Supplier<java.util.List<String>> extraOrigins;
     private final PanelEvents events;
     private final ink.tuanzi.neomacros.fabric.web.memory.MemoryCenter memoryCenter;
+    private final ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService marketplace;
     private volatile Consumer<PairingRequests.Request> pairRequestListener;
     private LogRing logs;
     private LogTap logTap;
@@ -89,6 +90,17 @@ public final class WebService {
                       Supplier<String> panelUrl,
                       Supplier<java.util.List<String>> extraOrigins, PanelEvents events,
                       ink.tuanzi.neomacros.fabric.web.memory.MemoryCenter memoryCenter) {
+        this(backend, game, devices, pairing, pairingRequests, listenScope, configuredPort,
+                panelUrl, extraOrigins, events, memoryCenter, null);
+    }
+
+    public WebService(PanelBackend backend, GameRunner game, DeviceRegistry devices,
+                      PairingService pairing, PairingRequests pairingRequests,
+                      Supplier<String> listenScope, IntSupplier configuredPort,
+                      Supplier<String> panelUrl,
+                      Supplier<java.util.List<String>> extraOrigins, PanelEvents events,
+                      ink.tuanzi.neomacros.fabric.web.memory.MemoryCenter memoryCenter,
+                      ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService marketplace) {
         this.backend = backend;
         this.game = game;
         this.devices = devices;
@@ -97,6 +109,7 @@ public final class WebService {
         this.listenScope = listenScope;
         this.configuredPort = configuredPort;
         this.memoryCenter = memoryCenter;
+        this.marketplace = marketplace;
         this.panelUrl = panelUrl;
         this.extraOrigins = extraOrigins;
         this.events = events;
@@ -138,18 +151,21 @@ public final class WebService {
         ApiV1 controller = new ApiV1(backend, game, pairing, pairingRequests,
                 cors::allowsOrigin, pairRequestListener, devices, hub, ring,
                 consoleRing, netRing, memoryRing);
+        var marketplaceController = new ink.tuanzi.neomacros.fabric.web.v1.MarketplaceApiV1(marketplace);
         // The contract document is built over the live route set (the docs
         // endpoint included), then rebuilt with the bound port once known.
         var document = new java.util.concurrent.atomic.AtomicReference<
                 com.google.gson.JsonElement>();
         DocsRoutes docs = new DocsRoutes(document::get);
         List<ApiRoute> routes = new ArrayList<>(ApiRoute.scan(controller));
+        routes.addAll(ApiRoute.scan(marketplaceController));
         routes.addAll(ApiRoute.scan(docs));
         var meta = backend.meta();
         OpenApiGenerator generator = new OpenApiGenerator(routes,
                 "NeoMacros Web Panel API", meta.modVersion(), meta.gameVersion(), 0);
         document.set(generator.generate());
-        WebServer http = new WebServer(controller, docs, hub, auth, cors);
+        WebServer http = new WebServer(controller, hub, auth, cors,
+                controller, marketplaceController, docs);
         int bound = http.start(scope, configuredPort.getAsInt());
         document.set(new OpenApiGenerator(routes, "NeoMacros Web Panel API",
                 meta.modVersion(), meta.gameVersion(), bound).generate());

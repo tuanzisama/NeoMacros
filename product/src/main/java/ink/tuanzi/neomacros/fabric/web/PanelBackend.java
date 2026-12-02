@@ -100,10 +100,11 @@ public interface PanelBackend {
     void reveal(String path);
 
     /**
-     * Creates a macro scaffold (manifest + entry template) in a category.
-     * Must be called on the game main thread.
+     * Creates a macro scaffold (manifest + entry template) in a category,
+     * stored under {@code <category>/<author>.<name>/}. Must be called on the
+     * game main thread.
      */
-    MacroView createMacro(String category, String name, String description);
+    MacroView createMacro(String category, String author, String name, String description);
 
     /**
      * Moves one macro folder to another category (identity, persisted

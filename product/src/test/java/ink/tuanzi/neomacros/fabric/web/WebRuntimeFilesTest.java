@@ -83,10 +83,11 @@ class WebRuntimeFilesTest {
         return runtime;
     }
 
-    /** Writes one discovered macro folder with a minimal manifest. */
+    /** Writes one discovered macro folder with a package_id manifest ({@code tester.<name>}). */
     private static void writeMacro(Path root, String category, String name)
             throws IOException {
-        Path folder = root.resolve(category).resolve(name);
+        String pkgId = "tester." + name;
+        Path folder = root.resolve(category).resolve(pkgId);
         Files.createDirectories(folder);
         String config = switch (category) {
             case "keypress" -> "config:\n  keypress: {}\n";
@@ -94,7 +95,8 @@ class WebRuntimeFilesTest {
             default -> "";
         };
         Files.writeString(folder.resolve("neomacro.yml"),
-                "name: \"" + name + "\"\nversion: \"1.0.0\"\nauthor: \"tester\"\n" + config);
+                "package_id: \"" + pkgId + "\"\nname: \"" + name
+                        + "\"\nversion: \"1.0.0\"\nauthor: \"tester\"\n" + config);
         Files.writeString(folder.resolve("index.js"), "// initial\n");
     }
 
@@ -145,13 +147,13 @@ class WebRuntimeFilesTest {
         Path outside = temp.resolve("outside");
         Files.createDirectories(outside);
         Files.writeString(outside.resolve("secret.txt"), "secret");
-        writeMacro(root, "event", "auto-welcome");
-        Path link = root.resolve("event").resolve("auto-welcome").resolve("link.js");
+        writeMacro(root, "event", "auto_welcome");
+        Path link = root.resolve("event").resolve("tester.auto_welcome").resolve("link.js");
         boolean created = false;
         try {
             Files.createSymbolicLink(link, outside.resolve("secret.txt"));
             Files.createSymbolicLink(
-                    root.resolve("event").resolve("auto-welcome").resolve("linkdir"),
+                    root.resolve("event").resolve("tester.auto_welcome").resolve("linkdir"),
                     outside);
             created = true;
         } catch (IOException | UnsupportedOperationException e) {
@@ -159,11 +161,11 @@ class WebRuntimeFilesTest {
         }
         Assumptions.assumeTrue(created, "symbolic links are unavailable");
         WebRuntime backend = backend();
-        expect(403, () -> backend.readFile("event/auto-welcome/link.js"));
-        expect(403, () -> backend.writeFile("event/auto-welcome/link.js",
+        expect(403, () -> backend.readFile("event/tester.auto_welcome/link.js"));
+        expect(403, () -> backend.writeFile("event/tester.auto_welcome/link.js",
                 "x".getBytes(StandardCharsets.UTF_8), null));
-        expect(403, () -> backend.deleteFile("event/auto-welcome/link.js"));
-        FilesResponse listed = backend.listFiles("event/auto-welcome");
+        expect(403, () -> backend.deleteFile("event/tester.auto_welcome/link.js"));
+        FilesResponse listed = backend.listFiles("event/tester.auto_welcome");
         assertTrue(listed.files().stream().noneMatch(file -> file.contains("link")),
                 "an outward symlink must not be listed");
         assertTrue(listed.dirs().stream().noneMatch(dir -> dir.contains("link")),
@@ -175,16 +177,16 @@ class WebRuntimeFilesTest {
 
     @Test
     void readsServeContentEtagAnd404() throws IOException {
-        writeMacro(root, "event", "auto-welcome");
+        writeMacro(root, "event", "auto_welcome");
         byte[] content = "chat.log('hello');".getBytes(StandardCharsets.UTF_8);
-        Files.write(root.resolve("event/auto-welcome/index.js"), content);
+        Files.write(root.resolve("event/tester.auto_welcome/index.js"), content);
         WebRuntime backend = backend();
-        FileContent file = backend.readFile("event/auto-welcome/index.js");
+        FileContent file = backend.readFile("event/tester.auto_welcome/index.js");
         assertEquals("chat.log('hello');",
                 new String(file.bytes(), StandardCharsets.UTF_8));
         assertEquals(Nm1Verifier.bodyHash(content), file.etag());
-        expect(404, () -> backend.readFile("event/auto-welcome/missing.js"));
-        expect(404, () -> backend.readFile("event/auto-welcome"));
+        expect(404, () -> backend.readFile("event/tester.auto_welcome/missing.js"));
+        expect(404, () -> backend.readFile("event/tester.auto_welcome"));
     }
 
     @Test
@@ -199,8 +201,8 @@ class WebRuntimeFilesTest {
 
     @Test
     void listingServesFolderRelativePosixPathsManifestFirst() throws IOException {
-        writeMacro(root, "event", "auto-welcome");
-        Path folder = root.resolve("event/auto-welcome");
+        writeMacro(root, "event", "auto_welcome");
+        Path folder = root.resolve("event/tester.auto_welcome");
         Files.createDirectories(folder.resolve("lib/nested"));
         Files.createDirectories(folder.resolve("zz-empty"));
         Files.writeString(folder.resolve("lib/util.mjs"), "export {};\n");
@@ -208,14 +210,15 @@ class WebRuntimeFilesTest {
         Files.writeString(folder.resolve("zebra.txt"), "z\n");
         Files.writeString(folder.resolve("alpha.md"), "# a\n");
         WebRuntime backend = backend();
-        FilesResponse files = backend.listFiles("event/auto-welcome");
+        FilesResponse files = backend.listFiles("event/tester.auto_welcome");
         assertEquals(List.of("neomacro.yml", "alpha.md", "index.js",
                 "lib/nested/deep.js", "lib/util.mjs", "zebra.txt"), files.files());
         // Empty directories are listed too (the panel's mkdir needs them).
         assertEquals(List.of("lib", "lib/nested", "zz-empty"), files.dirs());
 
-        // Bare names resolve like every other macro endpoint.
-        assertEquals(files.files(), backend.listFiles("auto-welcome").files());
+        // Package id and bare names resolve like every other macro endpoint.
+        assertEquals(files.files(), backend.listFiles("tester.auto_welcome").files());
+        assertEquals(files.files(), backend.listFiles("auto_welcome").files());
         expect(404, () -> backend.listFiles("event/unknown"));
     }
 
@@ -225,44 +228,44 @@ class WebRuntimeFilesTest {
         WebRuntime backend = backend();
         // Directory entries never appear; just the two scaffold files.
         assertEquals(List.of("neomacro.yml", "index.js"),
-                backend.listFiles("event/bare").files());
+                backend.listFiles("event/tester.bare").files());
     }
 
     // ---- write ---------------------------------------------------------------
 
     @Test
     void writesRoundTripThroughIfMatch() throws IOException {
-        writeMacro(root, "event", "auto-welcome");
+        writeMacro(root, "event", "auto_welcome");
         WebRuntime backend = backend();
         byte[] first = "v1".getBytes(StandardCharsets.UTF_8);
-        assertNotNull(backend.writeFile("event/auto-welcome/index.js", first, null));
-        String etag = backend.readFile("event/auto-welcome/index.js").etag();
+        assertNotNull(backend.writeFile("event/tester.auto_welcome/index.js", first, null));
+        String etag = backend.readFile("event/tester.auto_welcome/index.js").etag();
 
         // A matching If-Match (even quoted) overwrites.
-        assertNullError(backend.writeFile("event/auto-welcome/index.js",
+        assertNullError(backend.writeFile("event/tester.auto_welcome/index.js",
                 "v2".getBytes(StandardCharsets.UTF_8), "\"" + etag + "\""));
-        assertEquals("v2", Files.readString(root.resolve("event/auto-welcome/index.js")));
+        assertEquals("v2", Files.readString(root.resolve("event/tester.auto_welcome/index.js")));
 
         // The stale etag conflicts and carries the current text.
-        FileWriteResult conflict = backend.writeFile("event/auto-welcome/index.js",
+        FileWriteResult conflict = backend.writeFile("event/tester.auto_welcome/index.js",
                 "v3".getBytes(StandardCharsets.UTF_8), etag);
         assertTrue(conflict.conflict());
         assertEquals("v2", conflict.conflictContent());
         assertEquals(Nm1Verifier.bodyHash("v2".getBytes(StandardCharsets.UTF_8)),
                 conflict.currentEtag());
-        assertEquals("v2", Files.readString(root.resolve("event/auto-welcome/index.js")));
+        assertEquals("v2", Files.readString(root.resolve("event/tester.auto_welcome/index.js")));
 
         // An If-Match against a missing file conflicts with empty content.
-        FileWriteResult missing = backend.writeFile("event/auto-welcome/new.js",
+        FileWriteResult missing = backend.writeFile("event/tester.auto_welcome/new.js",
                 "x".getBytes(StandardCharsets.UTF_8), "stale");
         assertTrue(missing.conflict());
         assertEquals("", missing.conflictContent());
 
         // No If-Match creates the file (with parent directories).
-        assertNullError(backend.writeFile("event/auto-welcome/deep/nested/notes.md",
+        assertNullError(backend.writeFile("event/tester.auto_welcome/deep/nested/notes.md",
                 "notes".getBytes(StandardCharsets.UTF_8), null));
         assertEquals("notes",
-                Files.readString(root.resolve("event/auto-welcome/deep/nested/notes.md")));
+                Files.readString(root.resolve("event/tester.auto_welcome/deep/nested/notes.md")));
     }
 
     @Test
@@ -280,13 +283,13 @@ class WebRuntimeFilesTest {
 
     @Test
     void webWritesAnnounceThemselvesAsWebNotDisk() throws IOException {
-        writeMacro(root, "event", "auto-welcome");
+        writeMacro(root, "event", "auto_welcome");
         WebRuntime backend = backend();
-        assertNullError(backend.writeFile("event/auto-welcome/index.js",
+        assertNullError(backend.writeFile("event/tester.auto_welcome/index.js",
                 "v2".getBytes(StandardCharsets.UTF_8), null));
         String announced = frames.toString(StandardCharsets.UTF_8);
         assertTrue(announced.contains("event: file:changed"), announced);
-        assertTrue(announced.contains("\"path\":\"event/auto-welcome/index.js\",\"by\":\"web\""),
+        assertTrue(announced.contains("\"path\":\"event/tester.auto_welcome/index.js\",\"by\":\"web\""),
                 announced);
         assertTrue(announced.contains("event: macro:state"), announced);
         assertFalse(announced.contains("\"by\":\"disk\""), announced);
@@ -294,32 +297,32 @@ class WebRuntimeFilesTest {
 
     @Test
     void diskChangesAreAnnouncedAsDisk() throws IOException {
-        writeMacro(root, "event", "auto-welcome");
+        writeMacro(root, "event", "auto_welcome");
         backend();
         modules.checkForChanges();
         frames.reset();
-        Path file = root.resolve("event/auto-welcome/index.js");
+        Path file = root.resolve("event/tester.auto_welcome/index.js");
         Files.writeString(file, "// changed outside");
         // Same-millisecond writes would compare equal; move the stamp.
         Files.setLastModifiedTime(file, FileTime.from(Instant.now().plusSeconds(60)));
         modules.checkForChanges();
         String announced = frames.toString(StandardCharsets.UTF_8);
         assertTrue(announced.contains("\"by\":\"disk\""), announced);
-        assertTrue(announced.contains("\"path\":\"event/auto-welcome/index.js\""), announced);
+        assertTrue(announced.contains("\"path\":\"event/tester.auto_welcome/index.js\""), announced);
         // The structural signal rides along so the panel re-syncs its trees.
         assertTrue(announced.contains("event: macros:changed"), announced);
     }
 
     @Test
     void anEmptyDirectoryShowsUpInTheWatchAndAnnouncesStructure() throws IOException {
-        writeMacro(root, "event", "auto-welcome");
+        writeMacro(root, "event", "auto_welcome");
         WebRuntime backend = backend();
         modules.checkForChanges();
         frames.reset();
         // A freshly created empty folder is fingerprinted too, so its
         // creation (and later deletion) announces the structural change.
-        Files.createDirectories(root.resolve("event/auto-welcome/lib"));
-        Files.setLastModifiedTime(root.resolve("event/auto-welcome/lib"),
+        Files.createDirectories(root.resolve("event/tester.auto_welcome/lib"));
+        Files.setLastModifiedTime(root.resolve("event/tester.auto_welcome/lib"),
                 FileTime.from(Instant.now().plusSeconds(60)));
         modules.checkForChanges();
         String announced = frames.toString(StandardCharsets.UTF_8);
@@ -334,7 +337,7 @@ class WebRuntimeFilesTest {
         frames.reset();
         // Deleted outside the panel (even while not loaded): the removal
         // listener announces so the panel drops the ghost entry.
-        deleteRecursively(root.resolve("event/doomed"));
+        deleteRecursively(root.resolve("event/tester.doomed"));
         modules.checkForChanges();
         String announced = frames.toString(StandardCharsets.UTF_8);
         assertTrue(announced.contains("event: macros:changed"), announced);
@@ -342,13 +345,13 @@ class WebRuntimeFilesTest {
 
     @Test
     void panelCausedScansDoNotEchoDiskEvents() throws IOException {
-        writeMacro(root, "event", "auto-welcome");
+        writeMacro(root, "event", "auto_welcome");
         WebRuntime backend = backend();
         modules.checkForChanges();
         frames.reset();
         // A panel write announces by=web and suppresses the disk echo
         // (including the structural signal) of the follow-up scan.
-        backend.writeFile("event/auto-welcome/index.js",
+        backend.writeFile("event/tester.auto_welcome/index.js",
                 "// from panel".getBytes(StandardCharsets.UTF_8), null);
         String announced = frames.toString(StandardCharsets.UTF_8);
         assertTrue(announced.contains("\"by\":\"web\""), announced);
@@ -375,28 +378,28 @@ class WebRuntimeFilesTest {
     @Test
     void deleteRemovesSubtreesButProtectsManifestsAndMacroFolders() throws IOException {
         writeMacro(root, "event", "doomed");
-        Path folder = root.resolve("event/doomed");
+        Path folder = root.resolve("event/tester.doomed");
         Files.createDirectories(folder.resolve("lib/nested"));
         Files.writeString(folder.resolve("lib/old.js"), "// old\n");
         Files.writeString(folder.resolve("lib/nested/deeper.js"), "// deeper\n");
         WebRuntime backend = backend();
         frames.reset();
 
-        backend.deleteFile("event/doomed/lib");
+        backend.deleteFile("event/tester.doomed/lib");
         assertFalse(Files.exists(folder.resolve("lib")));
 
         // The manifest, the macro folder itself, category folders, and any
         // stray outside macro folders are all protected.
-        expect(403, () -> backend.deleteFile("event/doomed/neomacro.yml"));
-        expect(403, () -> backend.deleteFile("event/doomed"));
+        expect(403, () -> backend.deleteFile("event/tester.doomed/neomacro.yml"));
+        expect(403, () -> backend.deleteFile("event/tester.doomed"));
         expect(403, () -> backend.deleteFile("event"));
         Files.writeString(root.resolve("event/stray.txt"), "stray");
         expect(403, () -> backend.deleteFile("event/stray.txt"));
-        expect(404, () -> backend.deleteFile("event/doomed/missing.js"));
+        expect(404, () -> backend.deleteFile("event/tester.doomed/missing.js"));
 
         // The deletion announces itself as a web write, never a disk echo.
         String announced = frames.toString(StandardCharsets.UTF_8);
-        assertTrue(announced.contains("\"path\":\"event/doomed/lib\",\"by\":\"web\""),
+        assertTrue(announced.contains("\"path\":\"event/tester.doomed/lib\",\"by\":\"web\""),
                 announced);
         assertFalse(announced.contains("\"by\":\"disk\""), announced);
     }
@@ -405,54 +408,54 @@ class WebRuntimeFilesTest {
     void moveRenamesFilesAndDirsInsideOneMacroOnly() throws IOException {
         writeMacro(root, "event", "mover");
         writeMacro(root, "event", "other");
-        Path folder = root.resolve("event/mover");
+        Path folder = root.resolve("event/tester.mover");
         Files.createDirectories(folder.resolve("lib"));
         Files.writeString(folder.resolve("lib/util.mjs"), "export {};\n");
         WebRuntime backend = backend();
         frames.reset();
 
         // A file rename passes the whitelist and auto-creates parents.
-        backend.moveFile("event/mover/lib/util.mjs", "event/mover/deep/renamed.mjs");
+        backend.moveFile("event/tester.mover/lib/util.mjs", "event/tester.mover/deep/renamed.mjs");
         assertTrue(Files.exists(folder.resolve("deep/renamed.mjs")));
 
         // A directory rename skips the whitelist entirely.
-        backend.moveFile("event/mover/deep", "event/mover/deep.exe");
+        backend.moveFile("event/tester.mover/deep", "event/tester.mover/deep.exe");
         assertTrue(Files.isDirectory(folder.resolve("deep.exe")));
 
         String announced = frames.toString(StandardCharsets.UTF_8);
         assertTrue(announced.contains(
-                "\"path\":\"event/mover/deep/renamed.mjs\",\"by\":\"web\""), announced);
+                "\"path\":\"event/tester.mover/deep/renamed.mjs\",\"by\":\"web\""), announced);
         assertFalse(announced.contains("\"by\":\"disk\""), announced);
 
         // Protections: manifests, macro folders, cross-macro, stray targets.
-        expect(403, () -> backend.moveFile("event/mover/neomacro.yml", "event/mover/x.yml"));
-        expect(403, () -> backend.moveFile("event/mover/neomacro.yml", "event/other/x.yml"));
-        expect(403, () -> backend.moveFile("event/mover/index.js", "event/other/index.js"));
-        expect(403, () -> backend.moveFile("event/mover/index.js", "event/stray.js"));
-        expect(403, () -> backend.moveFile("event/mover", "event/mover2"));
+        expect(403, () -> backend.moveFile("event/tester.mover/neomacro.yml", "event/tester.mover/x.yml"));
+        expect(403, () -> backend.moveFile("event/tester.mover/neomacro.yml", "event/tester.other/x.yml"));
+        expect(403, () -> backend.moveFile("event/tester.mover/index.js", "event/tester.other/index.js"));
+        expect(403, () -> backend.moveFile("event/tester.mover/index.js", "event/stray.js"));
+        expect(403, () -> backend.moveFile("event/tester.mover", "event/tester.mover2"));
 
         // Missing source, existing target, self-nesting, whitelist, whitespace.
-        expect(404, () -> backend.moveFile("event/mover/missing.js", "event/mover/x.js"));
-        expect(409, () -> backend.moveFile("event/mover/index.js", "event/mover/neomacro.yml"));
-        expect(409, () -> backend.moveFile("event/mover/index.js", "event/mover/index.js"));
-        expect(422, () -> backend.moveFile("event/mover/index.js", "event/mover/evil.exe"));
-        expect(422, () -> backend.moveFile("event/mover/index.js", "event/mover/bad name.js"));
-        expect(422, () -> backend.moveFile("event/mover/deep.exe", "event/mover/deep.exe/inner"));
+        expect(404, () -> backend.moveFile("event/tester.mover/missing.js", "event/tester.mover/x.js"));
+        expect(409, () -> backend.moveFile("event/tester.mover/index.js", "event/tester.mover/neomacro.yml"));
+        expect(409, () -> backend.moveFile("event/tester.mover/index.js", "event/tester.mover/index.js"));
+        expect(422, () -> backend.moveFile("event/tester.mover/index.js", "event/tester.mover/evil.exe"));
+        expect(422, () -> backend.moveFile("event/tester.mover/index.js", "event/tester.mover/bad name.js"));
+        expect(422, () -> backend.moveFile("event/tester.mover/deep.exe", "event/tester.mover/deep.exe/inner"));
     }
 
     @Test
     void mkdirCreatesRecursivelyInsideMacrosOnly() throws IOException {
         writeMacro(root, "event", "maker");
         WebRuntime backend = backend();
-        backend.makeDirectory("event/maker/a/b/c");
-        assertTrue(Files.isDirectory(root.resolve("event/maker/a/b/c")));
-        assertTrue(backend.listFiles("event/maker").dirs()
+        backend.makeDirectory("event/tester.maker/a/b/c");
+        assertTrue(Files.isDirectory(root.resolve("event/tester.maker/a/b/c")));
+        assertTrue(backend.listFiles("event/tester.maker").dirs()
                 .containsAll(List.of("a", "a/b", "a/b/c")));
 
-        expect(409, () -> backend.makeDirectory("event/maker/a"));
+        expect(409, () -> backend.makeDirectory("event/tester.maker/a"));
         expect(403, () -> backend.makeDirectory("event/maker-adjacent"));
         expect(403, () -> backend.makeDirectory("event"));
-        expect(422, () -> backend.makeDirectory("event/maker/bad name"));
+        expect(422, () -> backend.makeDirectory("event/tester.maker/bad name"));
     }
 
     // ---- create --------------------------------------------------------------
@@ -460,35 +463,41 @@ class WebRuntimeFilesTest {
     @Test
     void createMacroScaffoldsAParsableMacro() throws IOException {
         WebRuntime backend = backend();
-        MacroView view = backend.createMacro("event", "shop-reporter", "Counts shop visits");
-        assertEquals("event/shop-reporter", view.id());
+        MacroView view = backend.createMacro("event", "tuanzi", "shop_reporter", "Counts shop visits");
+        assertEquals("event/tuanzi.shop_reporter", view.id());
+        assertEquals("tuanzi.shop_reporter", view.packageId());
         assertEquals("0.0.1", view.version());
         assertEquals("world", view.lifecycle().name());
-        Path folder = root.resolve("event/shop-reporter");
+        Path folder = root.resolve("event/tuanzi.shop_reporter");
         MacroManifest manifest = ManifestParser.parse(folder, message -> { });
-        assertEquals("shop-reporter", manifest.name());
+        assertEquals("tuanzi.shop_reporter", manifest.packageId());
+        assertEquals("shop_reporter", manifest.name());
         assertEquals("0.0.1", manifest.version());
-        assertEquals("your-name", manifest.author());
+        assertEquals("tuanzi", manifest.author());
         assertEquals("Counts shop visits", manifest.description());
-        assertTrue(Files.readString(folder.resolve("index.js")).contains("shop-reporter"));
+        assertTrue(Files.readString(folder.resolve("index.js")).contains("shop_reporter"));
 
-        // Cross-category duplicates, on-disk collisions, and the name rule.
-        expect(409, () -> backend.createMacro("keypress", "shop-reporter", null));
-        Files.createDirectories(root.resolve("event/ghost"));
-        expect(409, () -> backend.createMacro("event", "ghost", null));
-        expect(422, () -> backend.createMacro("event", "bad name", null));
-        expect(422, () -> backend.createMacro("event", "a/b", null));
-        expect(422, () -> backend.createMacro("nope", "valid-name", null));
-        expect(422, () -> backend.createMacro("event", null, null));
+        // Cross-category duplicates, on-disk collisions, and the slug rule.
+        expect(409, () -> backend.createMacro("keypress", "tuanzi", "shop_reporter", null));
+        Files.createDirectories(root.resolve("event/tuanzi.ghost"));
+        expect(409, () -> backend.createMacro("event", "tuanzi", "ghost", null));
+        expect(422, () -> backend.createMacro("event", "tuanzi", "bad-name", null));
+        expect(422, () -> backend.createMacro("event", "BadAuthor", "ok_name", null));
+        expect(422, () -> backend.createMacro("event", "tuanzi", "bad name", null));
+        expect(422, () -> backend.createMacro("event", "tuanzi", "a/b", null));
+        expect(422, () -> backend.createMacro("nope", "tuanzi", "valid_name", null));
+        expect(422, () -> backend.createMacro("event", "tuanzi", null, null));
+        expect(422, () -> backend.createMacro("event", null, "valid_name", null));
     }
 
     @Test
     void aNameThatYamlWouldCoerceStaysAString() throws IOException {
         WebRuntime backend = backend();
-        backend.createMacro("keypress", "on", null);
+        backend.createMacro("keypress", "tuanzi", "on", null);
         MacroManifest manifest = ManifestParser.parse(
-                root.resolve("keypress/on"), message -> { });
+                root.resolve("keypress/tuanzi.on"), message -> { });
         assertEquals("on", manifest.name());
+        assertEquals("tuanzi.on", manifest.packageId());
     }
 
     // ---- delete --------------------------------------------------------------
@@ -500,18 +509,18 @@ class WebRuntimeFilesTest {
         options.autoload = new java.util.LinkedHashMap<>(Map.of("doomed", false));
         options.keybinds = new java.util.LinkedHashMap<>(Map.of("doomed", "key.keyboard.j"));
         config.save();
-        backend.deleteMacro("event/doomed");
-        assertFalse(Files.exists(root.resolve("event/doomed")));
+        backend.deleteMacro("event/tester.doomed");
+        assertFalse(Files.exists(root.resolve("event/tester.doomed")));
         assertFalse(options.autoload.containsKey("doomed"));
         assertFalse(options.keybinds.containsKey("doomed"));
         assertFalse(Files.readString(temp.resolve("config.json")).contains("doomed"));
-        expect(404, () -> backend.deleteMacro("event/doomed"));
+        expect(404, () -> backend.deleteMacro("event/tester.doomed"));
         expect(404, () -> backend.deleteMacro("never-existed"));
 
         // Bare names resolve too.
         writeMacro(root, "event", "doomed2");
         backend.deleteMacro("doomed2");
-        assertFalse(Files.exists(root.resolve("event/doomed2")));
+        assertFalse(Files.exists(root.resolve("event/tester.doomed2")));
     }
 
     // ---- macro actions -------------------------------------------------------
@@ -521,9 +530,9 @@ class WebRuntimeFilesTest {
         writeMacro(root, "event", "toggler");
         WebRuntime backend = backend();
         // A stop on a never-loaded macro is a conflict, not a 404: the id
-        // form category/name resolves.
-        expect(409, () -> backend.macroAction("event/toggler", "stop"));
-        MacroView enabled = backend.macroAction("event/toggler", "enable");
+        // form category/package_id resolves.
+        expect(409, () -> backend.macroAction("event/tester.toggler", "stop"));
+        MacroView enabled = backend.macroAction("event/tester.toggler", "enable");
         assertTrue(enabled.enabled());
         assertTrue(options.autoload.get("toggler"));
         MacroView disabled = backend.macroAction("toggler", "disable");
@@ -536,12 +545,12 @@ class WebRuntimeFilesTest {
 
     @Test
     void revealValidatesBeforeTheSandbox() throws IOException {
-        writeMacro(root, "event", "auto-welcome");
+        writeMacro(root, "event", "auto_welcome");
         WebRuntime backend = backend();
         // 422 shapes come first: backslash, dot-dot, empty segments, whitespace.
-        expect(422, () -> backend.reveal("event\\auto-welcome"));
+        expect(422, () -> backend.reveal("event\\tester.auto_welcome"));
         expect(422, () -> backend.reveal("../escape"));
-        expect(422, () -> backend.reveal("event//auto-welcome"));
+        expect(422, () -> backend.reveal("event//tester.auto_welcome"));
         expect(422, () -> backend.reveal("event/auto welcome"));
         // A trailing slash is an empty segment too: it must not silently
         // normalize to the bare directory name.
@@ -551,7 +560,7 @@ class WebRuntimeFilesTest {
         expect(422, () -> backend.reveal("../web-devices.json"));
         // Existing targets validate through (the spawn itself is exercised
         // on a live machine only — tests must not open Explorer windows).
-        expect(404, () -> backend.reveal("event/auto-welcome/missing.js"));
+        expect(404, () -> backend.reveal("event/tester.auto_welcome/missing.js"));
         expect(404, () -> backend.reveal("event/never-existed"));
     }
 
@@ -559,34 +568,58 @@ class WebRuntimeFilesTest {
 
     @Test
     void moveMacroRelocatesTheFolderAndKeepsTheManifest() throws IOException {
-        writeMacro(root, "keypress", "shop-reporter");
+        writeMacro(root, "keypress", "shop_reporter");
         WebRuntime backend = backend();
-        MacroView moved = backend.moveMacro("keypress/shop-reporter", "services");
-        assertEquals("services/shop-reporter", moved.id());
-        assertTrue(Files.isDirectory(root.resolve("services/shop-reporter")));
-        assertFalse(Files.exists(root.resolve("keypress/shop-reporter")));
+        MacroView moved = backend.moveMacro("keypress/tester.shop_reporter", "services");
+        assertEquals("services/tester.shop_reporter", moved.id());
+        assertEquals("tester.shop_reporter", moved.packageId());
+        assertTrue(Files.isDirectory(root.resolve("services/tester.shop_reporter")));
+        assertFalse(Files.exists(root.resolve("keypress/tester.shop_reporter")));
         MacroManifest manifest = ManifestParser.parse(
-                root.resolve("services/shop-reporter"), message -> { });
-        assertEquals("shop-reporter", manifest.name());
+                root.resolve("services/tester.shop_reporter"), message -> { });
+        assertEquals("tester.shop_reporter", manifest.packageId());
+        assertEquals("shop_reporter", manifest.name());
         // Same category is an idempotent no-op.
-        MacroView again = backend.moveMacro("services/shop-reporter", "services");
-        assertEquals("services/shop-reporter", again.id());
-        // Error shapes: bad category, unknown macro, name collision.
-        expect(422, () -> backend.moveMacro("services/shop-reporter", "nope"));
+        MacroView again = backend.moveMacro("services/tester.shop_reporter", "services");
+        assertEquals("services/tester.shop_reporter", again.id());
+        // Error shapes: bad category, unknown macro, folder collision.
+        expect(422, () -> backend.moveMacro("services/tester.shop_reporter", "nope"));
         expect(404, () -> backend.moveMacro("services/unknown", "event"));
-        Files.createDirectories(root.resolve("event/shop-reporter"));
-        expect(409, () -> backend.moveMacro("services/shop-reporter", "event"));
+        Files.createDirectories(root.resolve("event/tester.shop_reporter"));
+        expect(409, () -> backend.moveMacro("services/tester.shop_reporter", "event"));
     }
 
-    // ---- state ----------------------------------------------------------------
+    // ---- state & migration ----------------------------------------------------
 
     @Test
     void snapshotCarriesTheAbsoluteMacrosRoot() throws IOException {
-        writeMacro(root, "event", "auto-welcome");
+        writeMacro(root, "event", "auto_welcome");
         WebRuntime backend = backend();
         var snapshot = backend.snapshot();
         assertEquals(root.toRealPath().toString(), snapshot.macrosRoot());
         assertEquals(1, snapshot.macros().size());
+        assertEquals("tester.auto_welcome", snapshot.macros().get(0).packageId());
+    }
+
+    @Test
+    void legacyFolderAutoMigratesDuringSnapshot() throws IOException {
+        Path legacy = root.resolve("event/old-welcome");
+        Files.createDirectories(legacy);
+        Files.writeString(legacy.resolve("neomacro.yml"),
+                "name: \"old-welcome\"\nversion: \"1.0.0\"\nauthor: \"Alice Dev\"\n"
+                        + "config:\n  event:\n    on: [game:start]\n");
+        Files.writeString(legacy.resolve("index.js"), "export function startup() {}\n");
+
+        WebRuntime backend = backend();
+        var snapshot = backend.snapshot();
+        assertEquals(1, snapshot.macros().size());
+        MacroView view = snapshot.macros().get(0);
+        assertEquals("event/alice_dev.old_welcome", view.id());
+        assertEquals("alice_dev.old_welcome", view.packageId());
+        assertEquals("old_welcome", view.name());
+        assertEquals("alice_dev", view.author());
+        assertTrue(Files.isDirectory(root.resolve("event/alice_dev.old_welcome")));
+        assertFalse(Files.exists(legacy));
     }
 
     @Test

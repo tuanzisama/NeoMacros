@@ -1,15 +1,17 @@
 # NeoMacros script manifest (place ONE of neomacro.yml / neomacro.json in
 # the folder; with both present the priority is yml > json).
 #
-# Required fields: name / version / author - if any is missing, the folder is
-# not loaded and the reason shows up in /neomacros list and /neomacros errors.
-name: hello-key            # unique ID: commands, the trust table and the
+# Required fields: package_id / name / version / author — author and name must
+# use only [a-z0-9_], package_id must equal <author>.<name>, and the enclosing
+# folder name must match package_id.
+package_id: example.hello_key
+name: hello_key            # unique ID: commands, the trust table and the
                            # enable table are all keyed by it; unique across
                            # all three category directories
 version: 2.0.0
-author: NeoMacros
+author: example
 
-# ---- Optional fields (Tampermonkey-style) ----
+# ---- Optional fields ----
 description: prints a chat line when J is pressed (keypress example)
 license: MIT
 # homepage: https://example.com

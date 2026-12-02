@@ -57,7 +57,8 @@ import java.util.stream.Stream;
  * {@code error} field stays current, and state changes are broadcast to
  * connected panels through {@link PanelEvents}.
  */
-public final class WebRuntime implements PanelBackend, GameRunner {
+public final class WebRuntime implements PanelBackend, GameRunner,
+        ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.HostBridge {
 
     /** The write whitelist: text formats the editor may create or change. */
     private static final Set<String> WRITE_EXTENSIONS =
@@ -66,8 +67,9 @@ public final class WebRuntime implements PanelBackend, GameRunner {
     /** The largest file a read serves (planted huge files must not OOM). */
     private static final long READ_CAP_BYTES = 4L * 1024 * 1024;
 
-    /** The macro name rule for the scaffold endpoint. */
-    private static final Pattern NAME_PATTERN = Pattern.compile("[A-Za-z0-9_-]{1,64}");
+    /** The author/name slug rule for the scaffold endpoint. */
+    private static final Pattern NAME_PATTERN =
+            ink.tuanzi.neomacros.core.module.manifest.MacroManifest.SLUG_PATTERN;
 
     /** The manifest file that always heads the folder listing. */
     private static final String MANIFEST_FILE = "neomacro.yml";
@@ -83,6 +85,7 @@ public final class WebRuntime implements PanelBackend, GameRunner {
     private final ink.tuanzi.neomacros.core.task.TaskRegistry tasks;
     private final Map<String, LocatedError> lastErrors = new ConcurrentHashMap<>();
     private volatile Supplier<ServerInfo> serverInfo = () -> new ServerInfo(0, 0, "loopback");
+    private volatile ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService marketplaceService;
     private final ink.tuanzi.neomacros.fabric.web.memory.MemoryCenter memoryCenter;
     /** Folders whose watch-scan changes are panel-caused (echo suppression). */
     private final Set<Path> suppressDiskEvents = new HashSet<>();
@@ -121,6 +124,11 @@ public final class WebRuntime implements PanelBackend, GameRunner {
     /** Wires the server-status source once the service exists. */
     public void serverInfo(Supplier<ServerInfo> serverInfo) {
         this.serverInfo = serverInfo;
+    }
+
+    /** Wires the marketplace service so macro move/delete events keep provenance in sync. */
+    public void marketplace(ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService marketplace) {
+        this.marketplaceService = marketplace;
     }
 
     /** The memory sampler the web service starts/stops with itself. */
@@ -638,29 +646,37 @@ public final class WebRuntime implements PanelBackend, GameRunner {
     }
 
     @Override
-    public MacroView createMacro(String category, String name, String description) {
+    public MacroView createMacro(String category, String author, String name, String description) {
         ScriptCategory parsed = ScriptCategory.fromDirName(category == null ? "" : category);
         if (parsed == null) {
             throw ApiError.unprocessable(
                     "unknown category '" + category + "' (keypress, event, services)");
         }
+        if (author == null || !NAME_PATTERN.matcher(author).matches()) {
+            throw ApiError.unprocessable(
+                    "the macro author must be 1-64 characters of [a-z0-9_]");
+        }
         if (name == null || !NAME_PATTERN.matcher(name).matches()) {
             throw ApiError.unprocessable(
-                    "the macro name must be 1-64 characters of [A-Za-z0-9_-]");
+                    "the macro name must be 1-64 characters of [a-z0-9_]");
         }
+        String packageId = ink.tuanzi.neomacros.core.module.manifest.MacroManifest
+                .expectedPackageId(author, name);
         boolean duplicate = modules.discover().stream()
-                .anyMatch(entry -> entry.name().equals(name));
+                .anyMatch(entry -> entry.name().equals(name) || entry.packageId().equals(packageId));
         Path folder = macrosDir.toAbsolutePath().normalize()
-                .resolve(parsed.dirName()).resolve(name).normalize();
+                .resolve(parsed.dirName()).resolve(packageId).normalize();
         if (duplicate || Files.exists(folder)) {
-            throw ApiError.conflict("a macro named '" + name + "' already exists");
+            throw ApiError.conflict("a macro named '" + name + "' or package '" + packageId
+                    + "' already exists");
         }
         try {
             Files.createDirectories(folder);
             StringBuilder manifest = new StringBuilder();
+            manifest.append("package_id: ").append(yamlQuote(packageId)).append('\n');
             manifest.append("name: ").append(yamlQuote(name)).append('\n');
             manifest.append("version: ").append(yamlQuote("0.0.1")).append('\n');
-            manifest.append("author: ").append(yamlQuote("your-name")).append('\n');
+            manifest.append("author: ").append(yamlQuote(author)).append('\n');
             if (description != null && !description.isBlank()) {
                 manifest.append("description: ").append(yamlQuote(oneLine(description)))
                         .append('\n');
@@ -681,7 +697,7 @@ public final class WebRuntime implements PanelBackend, GameRunner {
                     "cannot create the macro folder: " + e.getMessage());
         }
         return runScanSuppressing(folder, () -> modules.discover().stream()
-                .filter(entry -> entry.name().equals(name))
+                .filter(entry -> entry.packageId().equals(packageId))
                 .findFirst()
                 .map(this::view)
                 .orElseThrow(() -> new ApiError(500, ApiError.INTERNAL,
@@ -701,16 +717,17 @@ public final class WebRuntime implements PanelBackend, GameRunner {
             return view(entry);
         }
         String name = entry.name();
+        String packageId = entry.packageId();
         Path root = macrosDir.toAbsolutePath().normalize();
         Path source = entry.folder().toAbsolutePath().normalize();
         if (!source.getParent().normalize()
                 .equals(root.resolve(entry.category().dirName()).normalize())) {
             throw ApiError.forbidden("refusing to move from outside a category folder");
         }
-        Path destination = root.resolve(target.dirName()).resolve(name).normalize();
+        Path destination = root.resolve(target.dirName()).resolve(packageId).normalize();
         if (Files.exists(destination)) {
             throw ApiError.conflict(
-                    "a folder named '" + name + "' already exists in '" + to + "'");
+                    "a folder named '" + packageId + "' already exists in '" + to + "'");
         }
         Path realRoot = realPath(root);
         Path realSource = realPath(source);
@@ -736,12 +753,17 @@ public final class WebRuntime implements PanelBackend, GameRunner {
         }
         // The name-keyed autoload/keybinds state follows automatically; the
         // scan drops the old folder's watch and loads the new one.
-        return runScanSuppressing(entry.folder(), () -> modules.discover().stream()
-                .filter(fresh -> fresh.name().equals(name))
+        MacroView moved = runScanSuppressing(entry.folder(), () -> modules.discover().stream()
+                .filter(fresh -> fresh.packageId().equals(packageId))
                 .findFirst()
                 .map(this::view)
                 .orElseThrow(() -> new ApiError(500, ApiError.INTERNAL,
                         "the macro moved but did not re-parse in '" + to + "'")));
+        var market = marketplaceService;
+        if (market != null) {
+            market.onMacroMoved(packageId, target.dirName());
+        }
+        return moved;
     }
 
     @Override
@@ -749,6 +771,7 @@ public final class WebRuntime implements PanelBackend, GameRunner {
         ScriptEntry entry = resolve(id)
                 .orElseThrow(() -> ApiError.notFound("unknown macro: " + id));
         String name = entry.name();
+        String packageId = entry.packageId();
         Path root = macrosDir.toAbsolutePath().normalize();
         Path folder = entry.folder().toAbsolutePath().normalize();
         if (!folder.getParent().normalize()
@@ -771,12 +794,18 @@ public final class WebRuntime implements PanelBackend, GameRunner {
         configManager.save();
         clearError(name);
         runScanSuppressing(folder, () -> null);
+        var market = marketplaceService;
+        if (market != null) {
+            market.onMacroDeleted(packageId);
+        }
     }
 
-    /** Finds the entry for a bare manifest name or a category/name id. */
+    /** Finds the entry for a category/package_id id, package_id, bare name, or legacy category/name. */
     private Optional<ScriptEntry> resolve(String id) {
         return modules.discover().stream()
-                .filter(entry -> entry.name().equals(id)
+                .filter(entry -> entry.id().equals(id)
+                        || entry.packageId().equals(id)
+                        || entry.name().equals(id)
                         || (entry.category().dirName() + "/" + entry.name()).equals(id))
                 .findFirst();
     }
@@ -904,6 +933,7 @@ public final class WebRuntime implements PanelBackend, GameRunner {
     private static String rewriteManifestFor(ink.tuanzi.neomacros.core.module.manifest.MacroManifest manifest,
                                              ScriptCategory target) {
         StringBuilder out = new StringBuilder();
+        out.append("package_id: ").append(yamlQuote(manifest.packageId())).append('\n');
         out.append("name: ").append(yamlQuote(manifest.name())).append('\n');
         out.append("version: ").append(yamlQuote(manifest.version())).append('\n');
         out.append("author: ").append(yamlQuote(manifest.author())).append('\n');
@@ -1009,7 +1039,8 @@ public final class WebRuntime implements PanelBackend, GameRunner {
             on.addAll(config.event().onOrEmpty());
         }
         return new MacroView(
-                entry.category().dirName() + "/" + name,
+                entry.id(),
+                entry.packageId(),
                 category,
                 name,
                 entry.manifest().version(),
@@ -1042,9 +1073,126 @@ public final class WebRuntime implements PanelBackend, GameRunner {
             if (cause instanceof ApiError apiError) {
                 throw apiError;
             }
+            if (cause instanceof ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.ConflictException conflict) {
+                throw conflict;
+            }
             throw new ApiError(500, ApiError.INTERNAL,
                     cause == null ? "module worker task failed" : cause.toString());
         }
+    }
+
+    // ---- MarketplaceService.HostBridge --------------------------------------
+
+    @Override
+    public String modVersion() {
+        return modVersion;
+    }
+
+    @Override
+    public String gameVersion() {
+        return gameVersion;
+    }
+
+    @Override
+    public List<ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro> localMacros() {
+        return modules.discover().stream()
+                .map(entry -> new ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro(
+                        entry.id(), entry.packageId(), entry.name(),
+                        entry.category().dirName(), entry.folder()))
+                .toList();
+    }
+
+    @Override
+    public Optional<ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro> findLocalMacro(
+            String packageId, String name) {
+        return modules.discover().stream()
+                .filter(entry -> entry.packageId().equals(packageId) || entry.name().equals(name))
+                .findFirst()
+                .map(entry -> new ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro(
+                        entry.id(), entry.packageId(), entry.name(),
+                        entry.category().dirName(), entry.folder()));
+    }
+
+    @Override
+    public MacroView commitStagedPackage(
+            Path stagingDir,
+            ScriptCategory category,
+            ink.tuanzi.neomacros.core.module.manifest.MacroManifest manifest,
+            boolean enabled,
+            boolean isUpdate,
+            ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro replacing) {
+        String packageId = manifest.packageId();
+        String name = manifest.name();
+        Path root = macrosDir.toAbsolutePath().normalize();
+        Path categoryDir = root.resolve(category.dirName()).normalize();
+        Path targetFolder = categoryDir.resolve(packageId).normalize();
+        if (!targetFolder.startsWith(root)) {
+            throw ApiError.forbidden("target folder escapes macros root");
+        }
+
+        if (replacing != null && modules.loaded(replacing.name()).isPresent()) {
+            modules.unload(replacing.name());
+        }
+        if (modules.loaded(name).isPresent()) {
+            modules.unload(name);
+        }
+
+        Path backupFolder = null;
+        Path oldFolderToReplace = replacing != null ? replacing.folder().toAbsolutePath().normalize()
+                : (Files.exists(targetFolder) ? targetFolder : null);
+        try {
+            Files.createDirectories(categoryDir);
+            if (oldFolderToReplace != null && Files.exists(oldFolderToReplace)) {
+                backupFolder = stagingDir.resolveSibling("backup-" + java.util.UUID.randomUUID());
+                Files.move(oldFolderToReplace, backupFolder);
+            }
+            if (Files.exists(targetFolder) && (oldFolderToReplace == null || !targetFolder.equals(oldFolderToReplace))) {
+                deleteTree(targetFolder);
+            }
+            Files.move(stagingDir, targetFolder);
+            if (backupFolder != null && Files.exists(backupFolder)) {
+                deleteTree(backupFolder);
+            }
+        } catch (IOException e) {
+            if (backupFolder != null && Files.exists(backupFolder) && oldFolderToReplace != null
+                    && !Files.exists(oldFolderToReplace)) {
+                try {
+                    Files.move(backupFolder, oldFolderToReplace);
+                } catch (IOException ignored) {
+                }
+            }
+            throw new ApiError(500, ApiError.INTERNAL,
+                    "cannot commit installed script package: " + e.getMessage());
+        }
+
+        // Fresh install respects requested enable flag; updates preserve user's
+        // persisted autoload & keybinds. Never touches options.trust.
+        if (!isUpdate) {
+            options.autoload = mutable(options.autoload);
+            options.autoload.put(name, enabled);
+            configManager.save();
+        }
+        clearError(name);
+
+        MacroView view = runScanSuppressing(targetFolder, () -> {
+            ScriptEntry installed = modules.discover().stream()
+                    .filter(entry -> entry.packageId().equals(packageId))
+                    .findFirst()
+                    .orElseThrow(() -> new ApiError(500, ApiError.INTERNAL,
+                            "package was written but failed discovery"));
+            boolean shouldLoad = options.autoload.getOrDefault(name, true);
+            if (shouldLoad && modules.loaded(name).isEmpty()) {
+                modules.loadByName(name);
+            }
+            return view(installed);
+        });
+        events.broadcast("macros:changed", "{\"reason\":\"marketplace\"}");
+        return view;
+    }
+
+    @Override
+    public void announceMarketplaceChanged() {
+        events.broadcast("marketplace:changed", "{\"reason\":\"marketplace\"}");
     }
 
     /** The macro:state SSE payload. */

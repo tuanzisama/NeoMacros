@@ -112,6 +112,11 @@ public final class ModuleStorage {
         debounceExecutor.shutdown();
     }
 
+    /** Storage file name (with {@code .json}) for one script name. */
+    public static String fileNameFor(String moduleName) {
+        return sanitize(moduleName) + ".json";
+    }
+
     private static String sanitize(String moduleName) {
         return moduleName.replaceAll("[^A-Za-z0-9._-]", "_");
     }

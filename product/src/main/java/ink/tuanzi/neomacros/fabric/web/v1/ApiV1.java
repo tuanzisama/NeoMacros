@@ -255,14 +255,14 @@ public final class ApiV1 {
     @NmPost("/api/v1/macros")
     @NmApi(tag = "macros", summary = "Create a macro scaffold (manifest + entry template)")
     @NmError(status = 409, code = "conflict",
-            desc = "A macro with this name already exists (names are unique across categories)")
+            desc = "A macro with this name or package_id already exists")
     @NmError(status = 422, code = "invalid_request",
-            desc = "The category or name is invalid")
+            desc = "The category, author, or name is invalid")
     @NmError(status = 504, code = "game_thread_timeout",
             desc = "The game main thread did not answer within 5 seconds")
     public MacroView createMacro(@NmBody CreateMacroRequest request) {
         return game.call(() -> backend.createMacro(
-                request.category(), request.name(), request.description()));
+                request.category(), request.author(), request.name(), request.description()));
     }
 
     @NmPost("/api/v1/macros/move")

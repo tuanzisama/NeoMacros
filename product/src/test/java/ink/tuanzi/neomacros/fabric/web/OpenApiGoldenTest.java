@@ -59,6 +59,8 @@ class OpenApiGoldenTest {
                         new ink.tuanzi.neomacros.fabric.web.net.NetRing(64),
                         new ink.tuanzi.neomacros.fabric.web.memory.MemoryRing(64))));
         routes.addAll(ink.tuanzi.neomacros.fabric.web.http.ApiRoute.scan(
+                new ink.tuanzi.neomacros.fabric.web.v1.MarketplaceApiV1(null)));
+        routes.addAll(ink.tuanzi.neomacros.fabric.web.http.ApiRoute.scan(
                 new DocsRoutes(() -> null)));
 
         OpenApiGenerator generator = new OpenApiGenerator(routes,
@@ -126,7 +128,7 @@ class OpenApiGoldenTest {
 
             @Override
             public ink.tuanzi.neomacros.fabric.web.v1.MacroView createMacro(
-                    String category, String name, String description) {
+                    String category, String author, String name, String description) {
                 return null;
             }
 

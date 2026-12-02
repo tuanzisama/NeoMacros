@@ -21,6 +21,16 @@ public record ScriptEntry(ScriptCategory category, Path folder, MacroManifest ma
         return manifest.name();
     }
 
+    /** The globally unique package identity ({@code <author>.<name>}). */
+    public String packageId() {
+        return manifest.packageId();
+    }
+
+    /** The canonical panel/path id ({@code <category>/<package_id>}). */
+    public String id() {
+        return category.dirName() + "/" + manifest.packageId();
+    }
+
     /** The module metadata: manifest fields with the category-default lifecycle applied. */
     public ScriptMeta meta() {
         return new ScriptMeta(manifest.name(), manifest.version(),

@@ -15,12 +15,13 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Manifest discovery, format priority, config block validation, category defaults. */
+/** Manifest discovery, package_id identity rules, format priority, config block validation. */
 class ManifestParserTest {
 
     @Test
     void parsesYamlManifestWithConfigBlock(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("neomacro.yml"), """
+                package_id: tuanzi.demo
                 name: demo
                 version: 1.2.0
                 author: tuanzi
@@ -44,6 +45,7 @@ class ManifestParserTest {
 
         MacroManifest manifest = ManifestParser.parse(dir, m -> { });
 
+        assertEquals("tuanzi.demo", manifest.packageId());
         assertEquals("demo", manifest.name());
         assertEquals("1.2.0", manifest.version());
         assertEquals("tuanzi", manifest.author());
@@ -69,9 +71,10 @@ class ManifestParserTest {
     @Test
     void parsesJsonManifest(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("neomacro.json"), """
-                {"name": "j", "version": "1.0.0", "author": "a"}
+                {"package_id": "a.j", "name": "j", "version": "1.0.0", "author": "a"}
                 """);
         MacroManifest json = ManifestParser.parse(dir, m -> { });
+        assertEquals("a.j", json.packageId());
         assertEquals("j", json.name());
         assertEquals(MacroConfig.EMPTY, json.configOrEmpty());
     }
@@ -79,14 +82,14 @@ class ManifestParserTest {
     @Test
     void priorityIsYamlThenJson(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("neomacro.yml"),
-                "name: from-yaml\nversion: 1.0.0\nauthor: a\n");
+                "package_id: a.from_yaml\nname: from_yaml\nversion: 1.0.0\nauthor: a\n");
         Files.writeString(dir.resolve("neomacro.json"),
-                "{\"name\": \"from-json\", \"version\": \"1.0.0\", \"author\": \"a\"}");
+                "{\"package_id\": \"a.from_json\", \"name\": \"from_json\", \"version\": \"1.0.0\", \"author\": \"a\"}");
         List<String> warnings = new ArrayList<>();
 
         MacroManifest manifest = ManifestParser.parse(dir, warnings::add);
 
-        assertEquals("from-yaml", manifest.name());
+        assertEquals("from_yaml", manifest.name());
         assertEquals(1, warnings.size());
         assertTrue(warnings.get(0).contains("multiple manifests"));
         assertTrue(warnings.get(0).contains("neomacro.yml"));
@@ -101,24 +104,44 @@ class ManifestParserTest {
 
     @Test
     void requiredFieldsAreEnforced(@TempDir Path dir) throws IOException {
-        Files.writeString(dir.resolve("neomacro.yml"), "name: only-name\n");
+        Files.writeString(dir.resolve("neomacro.yml"), "name: only_name\n");
         ManifestParseException e = assertThrows(ManifestParseException.class,
                 () -> ManifestParser.parse(dir, m -> { }));
+        assertTrue(e.getMessage().contains("'package_id'"));
         assertTrue(e.getMessage().contains("'version'"));
         assertTrue(e.getMessage().contains("'author'"));
     }
 
     @Test
-    void nameRejectsPathCharacters(@TempDir Path dir) throws IOException {
+    void authorNameAndPackageIdEnforceSlugGrammarAndConsistency(@TempDir Path dir) throws IOException {
+        // Uppercase/hyphen rejected in name
         Files.writeString(dir.resolve("neomacro.yml"),
-                "name: 'bad/name'\nversion: 1.0.0\nauthor: a\n");
+                "package_id: a.bad-name\nname: bad-name\nversion: 1.0.0\nauthor: a\n");
         assertThrows(ManifestParseException.class, () -> ManifestParser.parse(dir, m -> { }));
+
+        // Uppercase rejected in author
+        Files.writeString(dir.resolve("neomacro.yml"),
+                "package_id: Alice.demo\nname: demo\nversion: 1.0.0\nauthor: Alice\n");
+        assertThrows(ManifestParseException.class, () -> ManifestParser.parse(dir, m -> { }));
+
+        // Digits and underscores are allowed
+        Files.writeString(dir.resolve("neomacro.yml"),
+                "package_id: user_01.fish4gold\nname: fish4gold\nversion: 1.0.0\nauthor: user_01\n");
+        MacroManifest ok = ManifestParser.parse(dir, m -> { });
+        assertEquals("user_01.fish4gold", ok.packageId());
+
+        // package_id mismatch with author.name rejected
+        Files.writeString(dir.resolve("neomacro.yml"),
+                "package_id: other.demo\nname: demo\nversion: 1.0.0\nauthor: alice\n");
+        ManifestParseException mismatch = assertThrows(ManifestParseException.class,
+                () -> ManifestParser.parse(dir, m -> { }));
+        assertTrue(mismatch.getMessage().contains("alice.demo"), mismatch.getMessage());
     }
 
     @Test
     void unknownFieldsWarnButDoNotReject(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("neomacro.yml"),
-                "name: x\nversion: 1.0.0\nauthor: a\ntypoFiled: oops\n");
+                "package_id: a.x\nname: x\nversion: 1.0.0\nauthor: a\ntypoFiled: oops\n");
         List<String> warnings = new ArrayList<>();
 
         MacroManifest manifest = ManifestParser.parse(dir, warnings::add);
@@ -138,14 +161,14 @@ class ManifestParserTest {
 
     @Test
     void categoryDefaultsResolveThroughLifecycleOr() {
-        MacroManifest without = new MacroManifest("n", "1", "a", "", "", "", "", "",
+        MacroManifest without = new MacroManifest("a.n", "n", "1", "a", "", "", "", "", "",
                 List.of(), MacroConfig.EMPTY);
         assertEquals(ScriptMeta.Lifecycle.ALWAYS, without.lifecycleOr(ScriptCategory.SERVICES));
         assertEquals(ScriptMeta.Lifecycle.WORLD, without.lifecycleOr(ScriptCategory.EVENT));
         assertEquals(ScriptMeta.Lifecycle.WORLD, without.lifecycleOr(ScriptCategory.KEYPRESS));
 
         MacroConfig.Service manual = new MacroConfig.Service(ScriptMeta.Lifecycle.MANUAL, null);
-        MacroManifest with = new MacroManifest("n", "1", "a", "", "", "", "", "",
+        MacroManifest with = new MacroManifest("a.n", "n", "1", "a", "", "", "", "", "",
                 List.of(), new MacroConfig(null, null, manual));
         assertEquals(ScriptMeta.Lifecycle.MANUAL, with.lifecycleOr(ScriptCategory.SERVICES));
     }
@@ -153,6 +176,7 @@ class ManifestParserTest {
     @Test
     void eventOnAcceptsScalarAndList(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("neomacro.yml"), """
+                package_id: tuanzi.demo
                 name: demo
                 version: 1.0.0
                 author: tuanzi
@@ -164,6 +188,7 @@ class ManifestParserTest {
         assertEquals(List.of("player:join"), scalar.configOrEmpty().event().on());
 
         Files.writeString(dir.resolve("neomacro.yml"), """
+                package_id: tuanzi.demo
                 name: demo
                 version: 1.0.0
                 author: tuanzi
@@ -178,6 +203,7 @@ class ManifestParserTest {
     @Test
     void keypressDefaultsAreApplied(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("neomacro.yml"), """
+                package_id: tuanzi.demo
                 name: demo
                 version: 1.0.0
                 author: tuanzi
@@ -196,7 +222,7 @@ class ManifestParserTest {
                 "autostart: false", "on: keydown", "modifiers: [ctrl]",
                 "events: [chat:receive]")) {
             Files.writeString(dir.resolve("neomacro.yml"),
-                    "name: demo\nversion: 1.0.0\nauthor: a\n" + legacy + "\n");
+                    "package_id: a.demo\nname: demo\nversion: 1.0.0\nauthor: a\n" + legacy + "\n");
             ManifestParseException e = assertThrows(ManifestParseException.class,
                     () -> ManifestParser.parse(dir, m -> { }),
                     "legacy field should reject: " + legacy);
@@ -208,6 +234,7 @@ class ManifestParserTest {
     void legacyKeypressKeyFieldsInsideConfigReject(@TempDir Path dir) throws IOException {
         for (String legacy : List.of("key: key.keyboard.j", "default-key: key.keyboard.j")) {
             Files.writeString(dir.resolve("neomacro.yml"), """
+                    package_id: tuanzi.demo
                     name: demo
                     version: 1.0.0
                     author: tuanzi
@@ -225,6 +252,7 @@ class ManifestParserTest {
     @Test
     void unknownTriggerEdgeRejects(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("neomacro.yml"), """
+                package_id: tuanzi.demo
                 name: demo
                 version: 1.0.0
                 author: tuanzi
@@ -240,6 +268,7 @@ class ManifestParserTest {
     @Test
     void unknownModifierRejects(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("neomacro.yml"), """
+                package_id: tuanzi.demo
                 name: demo
                 version: 1.0.0
                 author: tuanzi
@@ -255,6 +284,7 @@ class ManifestParserTest {
     @Test
     void typedAutostartRejects(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("neomacro.yml"), """
+                package_id: tuanzi.demo
                 name: demo
                 version: 1.0.0
                 author: tuanzi
@@ -270,7 +300,7 @@ class ManifestParserTest {
     @Test
     void configMustBeAMapping(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("neomacro.yml"),
-                "name: demo\nversion: 1.0.0\nauthor: a\nconfig: nope\n");
+                "package_id: a.demo\nname: demo\nversion: 1.0.0\nauthor: a\nconfig: nope\n");
         ManifestParseException e = assertThrows(ManifestParseException.class,
                 () -> ManifestParser.parse(dir, m -> { }));
         assertTrue(e.getMessage().contains("'config' must be a mapping"), e.getMessage());
@@ -279,7 +309,7 @@ class ManifestParserTest {
     @Test
     void validateForRequiresTheCategorySection(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("neomacro.yml"),
-                "name: demo\nversion: 1.0.0\nauthor: a\n");
+                "package_id: a.demo\nname: demo\nversion: 1.0.0\nauthor: a\n");
         MacroManifest identity = ManifestParser.parse(dir, m -> { });
 
         ManifestParseException keypress = assertThrows(ManifestParseException.class,
@@ -288,13 +318,13 @@ class ManifestParserTest {
         ManifestParseException event = assertThrows(ManifestParseException.class,
                 () -> identity.validateFor(ScriptCategory.EVENT, m -> { }));
         assertTrue(event.getMessage().contains("config.event"));
-        // Services may omit config.service entirely (category defaults apply).
         identity.validateFor(ScriptCategory.SERVICES, m -> { });
     }
 
     @Test
     void validateForWarnsOnForeignSections(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("neomacro.yml"), """
+                package_id: tuanzi.demo
                 name: demo
                 version: 1.0.0
                 author: tuanzi
@@ -305,9 +335,6 @@ class ManifestParserTest {
                     lifecycle: always
                 """);
         MacroManifest manifest = ManifestParser.parse(dir, m -> { });
-        // A keypress macro moved to services keeps its old section; it is
-        // warned about, not rejected. config.service is the section of the
-        // target category and produces no warning.
         List<String> warnings = new ArrayList<>();
         manifest.validateFor(ScriptCategory.SERVICES, warnings::add);
         assertEquals(1, warnings.size());

@@ -19,12 +19,12 @@ public final class ExampleSeeder {
 
     /** Example files below {@code /neomacros-examples/} on the classpath. */
     private static final List<String> EXAMPLE_FILES = List.of(
-            "keypress/hello-key/neomacro.yml",
-            "keypress/hello-key/index.js",
-            "event/hello-world/neomacro.yml",
-            "event/hello-world/index.js",
-            "services/uptime/neomacro.yml",
-            "services/uptime/index.js");
+            "keypress/example.hello_key/neomacro.yml",
+            "keypress/example.hello_key/index.js",
+            "event/example.hello_world/neomacro.yml",
+            "event/example.hello_world/index.js",
+            "services/example.uptime/neomacro.yml",
+            "services/example.uptime/index.js");
 
     private ExampleSeeder() {
     }

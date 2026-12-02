@@ -1,8 +1,9 @@
 # Combo-keypress example: fires only while CTRL is held, on the exact
 # keydown edge (not on release, not on key repeat).
-name: combo-demo
+package_id: example.combo_demo
+name: combo_demo
 version: 1.0.0
-author: NeoMacros
+author: example
 description: logs when Ctrl+K is pressed (keydown edge + modifier example)
 
 config:

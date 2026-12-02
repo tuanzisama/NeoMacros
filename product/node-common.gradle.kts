@@ -123,6 +123,8 @@ dependencies.add("testRuntimeOnly", "org.junit.platform:junit-platform-launcher:
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    // Ensure HTTP rebinding-defense tests work regardless of test class execution order.
+    systemProperty("jdk.httpclient.allowRestrictedHeaders", "host")
 }
 
 // Per-node API rewrites shared with every node (buildSrc/NeomacrosNode.kt).

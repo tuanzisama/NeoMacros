@@ -8,19 +8,21 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * The parsed {@code neomacro.{yml,json}} declaration of one script
- * folder: identity metadata in the style of a Tampermonkey userscript header
- * plus the typed {@code config} behavior block. {@code name}, {@code
- * version}, and {@code author} are required; everything else falls back to
- * safe defaults. Behavior (trigger definitions, lifecycle) lives exclusively
- * in {@code config.*}; legacy top-level behavior fields are rejected with a
- * migration hint.
+ * folder: package identity metadata ({@code package_id}, {@code name},
+ * {@code author}, {@code version}) plus the typed {@code config} behavior
+ * block. {@code package_id}, {@code name}, {@code version}, and {@code author}
+ * are required; {@code author} and {@code name} must match {@code [a-z0-9_]{1,64}}
+ * and {@code package_id} must equal {@code <author>.<name>} and match the
+ * enclosing folder name.
  *
- * @param name        unique script identity (commands, trust, autoload keys)
+ * @param packageId   globally unique package id {@code <author>.<name>}
+ * @param name        unique script name ({@code [a-z0-9_]{1,64}}, commands/trust/autoload key)
  * @param version     script version string
- * @param author      script author
+ * @param author      script author slug ({@code [a-z0-9_]{1,64}})
  * @param description short summary, may be empty
  * @param license     license identifier, may be empty
  * @param homepage    project page URL, may be empty
@@ -29,14 +31,35 @@ import java.util.function.Consumer;
  * @param permissions declared capabilities feeding the trust gate
  * @param config      typed behavior block; never null after parsing
  */
-public record MacroManifest(String name, String version, String author,
+public record MacroManifest(String packageId, String name, String version, String author,
                             String description, String license, String homepage, String supportURL,
                             String main, List<String> permissions, MacroConfig config) {
 
+    /** Allowed slug grammar for {@code author} and {@code name}. */
+    public static final Pattern SLUG_PATTERN = Pattern.compile("^[a-z0-9_]{1,64}$");
+
+    /** Allowed grammar for {@code package_id} ({@code <author>.<name>}). */
+    public static final Pattern PACKAGE_ID_PATTERN = Pattern.compile("^[a-z0-9_]{1,64}\\.[a-z0-9_]{1,64}$");
+
     /** Fields recognized at the top level; anything else draws a warning. */
     private static final List<String> KNOWN_FIELDS = List.of(
-            "name", "version", "author", "description", "license", "homepage",
+            "package_id", "name", "version", "author", "description", "license", "homepage",
             "supportURL", "main", "permissions", "config");
+
+    /** Returns whether {@code value} is a valid {@code author} or {@code name} slug. */
+    public static boolean isValidSlug(String value) {
+        return value != null && SLUG_PATTERN.matcher(value).matches();
+    }
+
+    /** Returns whether {@code value} is a valid {@code <author>.<name>} package id. */
+    public static boolean isValidPackageId(String value) {
+        return value != null && PACKAGE_ID_PATTERN.matcher(value).matches();
+    }
+
+    /** Composes the canonical package id from validated {@code author} and {@code name}. */
+    public static String expectedPackageId(String author, String name) {
+        return author + "." + name;
+    }
 
     /**
      * Legacy top-level behavior fields with their {@code config.*} migration
@@ -53,19 +76,31 @@ public record MacroManifest(String name, String version, String author,
     /**
      * Builds and validates a manifest from a raw parsed document. Throws
      * {@link ManifestParseException} when a required field is missing, a
-     * value is malformed, or a legacy top-level behavior field is used;
+     * value is malformed, {@code package_id} does not equal
+     * {@code <author>.<name>}, or a legacy top-level behavior field is used;
      * unknown fields warn but do not reject.
      */
     public static MacroManifest from(Map<String, Object> document, String source,
                                      Consumer<String> warn) {
         List<String> problems = new ArrayList<>();
+        String packageId = requiredString(document, "package_id", source, problems);
         String name = requiredString(document, "name", source, problems);
         String version = requiredString(document, "version", source, problems);
         String author = requiredString(document, "author", source, problems);
         if (!problems.isEmpty()) {
             throw new ManifestParseException(source + ": " + String.join("; ", problems));
         }
-        validateName(name, source);
+        validateSlug(author, "author", source);
+        validateSlug(name, "name", source);
+        if (!isValidPackageId(packageId)) {
+            throw new ManifestParseException(source + ": package_id '" + packageId
+                    + "' must match '<author>.<name>' using only lowercase letters, digits, and underscores");
+        }
+        String expected = expectedPackageId(author, name);
+        if (!packageId.equals(expected)) {
+            throw new ManifestParseException(source + ": package_id '" + packageId
+                    + "' does not match '<author>.<name>' ('" + expected + "')");
+        }
         for (String field : document.keySet()) {
             String legacyTarget = LEGACY_FIELDS.get(field);
             if (legacyTarget != null) {
@@ -77,6 +112,7 @@ public record MacroManifest(String name, String version, String author,
             }
         }
         return new MacroManifest(
+                packageId,
                 name,
                 version,
                 author,
@@ -284,17 +320,10 @@ public record MacroManifest(String name, String version, String author,
         return text;
     }
 
-    private static void validateName(String name, String source) {
-        if (".".equals(name) || "..".equals(name)) {
-            throw new ManifestParseException(source + ": invalid name '" + name + "'");
-        }
-        for (int i = 0; i < name.length(); i++) {
-            char c = name.charAt(i);
-            if (c < 0x20 || c == '/' || c == '\\' || c == '<' || c == '>' || c == ':' || c == '"'
-                    || c == '|' || c == '?' || c == '*') {
-                throw new ManifestParseException(source + ": name must not contain '"
-                        + NameUtil.readable(c) + "'");
-            }
+    private static void validateSlug(String value, String field, String source) {
+        if (!isValidSlug(value)) {
+            throw new ManifestParseException(source + ": field '" + field + "' ('" + value
+                    + "') must be 1-64 characters of lowercase letters, digits, and underscores ([a-z0-9_])");
         }
     }
 
@@ -342,12 +371,5 @@ public record MacroManifest(String name, String version, String author,
             return flag;
         }
         throw new ManifestParseException(source + ": '" + path + "' must be true or false");
-    }
-
-    /** Human-readable rendering of a rejected character for diagnostics. */
-    private static final class NameUtil {
-        private static String readable(char c) {
-            return c < 0x20 ? "control character U+" + String.format("%04X", (int) c) : String.valueOf(c);
-        }
     }
 }

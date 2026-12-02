@@ -59,6 +59,14 @@ public final class ManifestParser {
         } catch (IOException e) {
             throw new ManifestParseException(fileName + ": cannot read manifest: " + e.getMessage(), e);
         }
+        return parseText(text, fileName, warn);
+    }
+
+    /**
+     * Parses a manifest directly from text (used by in-memory package
+     * inspection before anything touches disk).
+     */
+    public static MacroManifest parseText(String text, String fileName, Consumer<String> warn) {
         Map<String, Object> document = switch (extension(fileName)) {
             case "yml" -> parseYaml(text, fileName);
             case "json" -> parseJson(text, fileName);

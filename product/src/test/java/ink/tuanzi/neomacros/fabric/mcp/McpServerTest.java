@@ -355,7 +355,7 @@ class McpServerTest {
         }
 
         @Override
-        public MacroView createMacro(String category, String name, String description) {
+        public MacroView createMacro(String category, String author, String name, String description) {
             throw new UnsupportedOperationException();
         }
 

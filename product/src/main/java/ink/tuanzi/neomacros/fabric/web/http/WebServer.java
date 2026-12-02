@@ -48,9 +48,15 @@ public final class WebServer {
     /** Creates the server over the API controllers; the host policy is rebuilt per start. */
     public WebServer(ApiV1 api, Object docsController, SseHub sse, AuthFilter auth,
                      CorsPolicy cors) {
+        this(api, sse, auth, cors, api, docsController);
+    }
+
+    /** Creates the server over an explicit list of annotated route controllers. */
+    public WebServer(ApiV1 api, SseHub sse, AuthFilter auth, CorsPolicy cors,
+                     Object... controllers) {
         this.api = api;
         this.sse = sse;
-        this.router = new ApiRouter(api, docsController);
+        this.router = new ApiRouter(controllers);
         this.auth = auth;
         this.cors = cors;
     }

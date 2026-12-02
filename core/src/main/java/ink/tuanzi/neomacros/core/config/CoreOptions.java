@@ -118,6 +118,10 @@ public final class CoreOptions implements ConfigSection {
     @Option(description = "Update checker settings")
     public UpdateSettings update = new UpdateSettings();
 
+    /** The nested {@code marketplace} subsection (script marketplace settings). */
+    @Option(description = "Script marketplace settings")
+    public MarketplaceSettings marketplace = new MarketplaceSettings();
+
     @Override
     public String key() {
         return "core";

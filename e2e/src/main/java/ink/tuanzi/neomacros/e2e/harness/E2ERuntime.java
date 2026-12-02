@@ -446,9 +446,11 @@ public final class E2ERuntime implements AutoCloseable {
         log("LOAD " + file + " exists=" + java.nio.file.Files.exists(file));
         Path target = file.toAbsolutePath().normalize();
         String name = file.getFileName().toString().replaceAll("\\.js$", "");
+        String slugName = ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator.slug(name);
         var entry = modules.discover().stream()
                 .filter(e -> e.entryFile().toAbsolutePath().normalize().equals(target)
-                        || e.name().equals(name))
+                        || e.name().equals(name)
+                        || e.name().equals(slugName))
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("no discovered script entry for " + file));
         var loaded = modules.load(entry);

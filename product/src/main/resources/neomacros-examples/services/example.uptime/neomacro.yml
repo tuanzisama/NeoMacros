@@ -6,9 +6,10 @@
 #
 # On activation NeoMacros calls the exported startup() once; the service
 # then keeps itself alive (here: an async loop with neo.clock.sleep).
+package_id: example.uptime
 name: uptime
 version: 2.0.0
-author: NeoMacros
+author: example
 description: reports the session uptime every 5 minutes (service example)
 
 config:

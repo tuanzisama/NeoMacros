@@ -58,6 +58,7 @@ public final class ModuleManager implements AutoCloseable {
     private final Map<Path, Map<String, Long>> watchedFolders = new ConcurrentHashMap<>();
     private volatile ink.tuanzi.neomacros.core.event.EventCatalog eventCatalog;
     private volatile ink.tuanzi.neomacros.core.task.TaskRegistry taskRegistry;
+    private volatile ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator.MigrationListener migrationListener;
     private Predicate<String> autoloadFilter = name -> true;
     private final List<Consumer<LoadedModule>> loadListeners = new CopyOnWriteArrayList<>();
     private final List<Consumer<LoadedModule>> unloadListeners = new CopyOnWriteArrayList<>();
@@ -117,6 +118,13 @@ public final class ModuleManager implements AutoCloseable {
     /** Installs the task registry receiving one task per macro activation. */
     public ModuleManager withTaskRegistry(ink.tuanzi.neomacros.core.task.TaskRegistry registry) {
         this.taskRegistry = registry;
+        return this;
+    }
+
+    /** Installs the callback notified when a legacy folder is migrated to {@code package_id}. */
+    public ModuleManager withMigrationListener(
+            ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator.MigrationListener listener) {
+        this.migrationListener = listener;
         return this;
     }
 
@@ -188,26 +196,38 @@ public final class ModuleManager implements AutoCloseable {
                 continue;
             }
             for (Path folder : folders) {
+                Path effectiveFolder = folder;
                 ink.tuanzi.neomacros.core.module.manifest.MacroManifest manifest;
                 try {
-                    manifest = ManifestParser.parse(folder, warn);
+                    var migration = ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator
+                            .migrateIfNeeded(folder, warn, migrationListener);
+                    effectiveFolder = migration.folder();
+                    manifest = ManifestParser.parse(effectiveFolder, warn);
                     manifest.validateFor(category, warn);
                 } catch (ManifestParseException e) {
-                    errors.add(new ScriptLoadError(folder, e.getMessage()));
+                    errors.add(new ScriptLoadError(effectiveFolder, e.getMessage()));
                     continue;
                 }
-                Path entryFile = resolveEntry(folder, manifest);
+                String folderName = effectiveFolder.getFileName().toString();
+                if (!folderName.equals(manifest.packageId())) {
+                    errors.add(new ScriptLoadError(effectiveFolder,
+                            "folder name '" + folderName + "' does not match package_id '"
+                                    + manifest.packageId() + "' (rename folder to '"
+                                    + manifest.packageId() + "')"));
+                    continue;
+                }
+                Path entryFile = resolveEntry(effectiveFolder, manifest);
                 if (entryFile == null) {
-                    errors.add(new ScriptLoadError(folder,
+                    errors.add(new ScriptLoadError(effectiveFolder,
                             "'" + manifest.name() + "': no entry file (index.js or manifest 'main')"));
                     continue;
                 }
                 if (!names.add(manifest.name())) {
-                    errors.add(new ScriptLoadError(folder,
+                    errors.add(new ScriptLoadError(effectiveFolder,
                             "duplicate script name '" + manifest.name() + "' (already used by another folder)"));
                     continue;
                 }
-                entries.add(new ScriptEntry(category, folder, manifest, entryFile));
+                entries.add(new ScriptEntry(category, effectiveFolder, manifest, entryFile));
             }
         }
         lastEntries = List.copyOf(entries);
