@@ -96,7 +96,7 @@ class AlignableScenariosTest {
                     + " scriptErrors=" + e2e.scriptErrors());
 
             var port = e2e.adapter().renderPort();
-            assertEquals(List.of("add:g034c-align:align:0"), port.events(),
+            assertEquals(List.of("add:g034c_align:align:0"), port.events(),
                     "alignment writes stay inside core: no port traffic at all");
 
             List<StubAdapter.StubRenderPort.Prim> frame = port.fireFrame(0);

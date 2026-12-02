@@ -124,7 +124,7 @@ class Draw2DImageItemScenariosTest {
                     + " scriptErrors=" + e2e.scriptErrors());
 
             var port = e2e.adapter().renderPort();
-            assertEquals(List.of("add:g034b-image-item:imgitem:0"), port.events(),
+            assertEquals(List.of("add:g034b_image_item:imgitem:0"), port.events(),
                     "element writes stay inside core: no port traffic at all");
 
             // The CustomImage constructor uploads its canvas, the snapshot

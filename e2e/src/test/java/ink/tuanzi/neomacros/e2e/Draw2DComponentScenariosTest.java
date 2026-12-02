@@ -110,7 +110,7 @@ class Draw2DComponentScenariosTest {
                     + " scriptErrors=" + e2e.scriptErrors());
 
             var port = e2e.adapter().renderPort();
-            assertEquals(List.of("add:g034-components:comp:0"), port.events(),
+            assertEquals(List.of("add:g034_components:comp:0"), port.events(),
                     "element writes stay inside core: no port traffic at all");
 
             List<StubAdapter.StubRenderPort.Prim> frame = port.fireFrame(0);

@@ -102,7 +102,7 @@ class HudLayerScenariosTest {
                     + " scriptErrors=" + e2e.scriptErrors());
 
             var port = e2e.adapter().renderPort();
-            String owner = "g032-hud-layer";
+            String owner = "g032_hud_layer";
             assertEquals(List.of(
                     "add:" + owner + ":main:0",
                     "add:" + owner + ":overlay:10",

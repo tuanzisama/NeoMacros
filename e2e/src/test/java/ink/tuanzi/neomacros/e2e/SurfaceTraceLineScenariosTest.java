@@ -150,13 +150,13 @@ class SurfaceTraceLineScenariosTest {
             List<StubAdapter.StubDraw3D.KeyedShape> keyed = draw3d.keyedShapes();
 
             // Owner namespacing: every write of this module is prefixed.
-            assertTrue(keyed.stream().allMatch(entry -> entry.layerId().startsWith("g033b-surface:")),
+            assertTrue(keyed.stream().allMatch(entry -> entry.layerId().startsWith("g033b_surface:")),
                     "all keyed writes must be owner-namespaced: " + keyed);
 
             // TraceLine element: camera trace toward the scripted target.
             assertTrue(keyed.stream().anyMatch(entry ->
                     "put".equals(entry.op())
-                            && "g033b-surface:g033b".equals(entry.layerId())
+                            && "g033b_surface:g033b".equals(entry.layerId())
                             && entry.shapeId().startsWith("e")
                             && entry.spec() instanceof ShapeSpec.CameraTrace trace
                             && trace.target().equals(new Pos3d(1, 64, 2))
@@ -208,7 +208,7 @@ class SurfaceTraceLineScenariosTest {
             // removeTraceLine / removeDraw2D hit the port as element removes.
             assertTrue(keyed.stream().anyMatch(entry ->
                     "remove".equals(entry.op())
-                            && "g033b-surface:g033b".equals(entry.layerId())),
+                            && "g033b_surface:g033b".equals(entry.layerId())),
                     "element remove missing: " + keyed);
         }
     }

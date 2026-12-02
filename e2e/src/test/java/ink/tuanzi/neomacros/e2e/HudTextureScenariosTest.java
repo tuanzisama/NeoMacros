@@ -100,7 +100,7 @@ class HudTextureScenariosTest {
                     "explicit dispose() releases the GPU slot");
 
             // 拍板③: unloading the module reclaims its remaining textures.
-            e2e.modules().unload("g038-hud-texture");
+            e2e.modules().unload("g038_hud_texture");
             assertTrue(port.textureRemovals().contains("neomacros:image/canvas"),
                     "module unload auto-reclaims the canvas-registered texture");
             assertFalse(port.textureIds().get().contains("neomacros:image/canvas"),

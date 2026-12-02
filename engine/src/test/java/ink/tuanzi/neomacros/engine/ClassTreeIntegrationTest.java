@@ -248,16 +248,18 @@ class ClassTreeIntegrationTest {
     /** Writes one script folder (manifest + index.js) and returns its discovery entry. */
     private ink.tuanzi.neomacros.core.module.ScriptEntry writeEntry(
             ModuleManager manager, String name, String source) throws Exception {
-        Path folder = scriptsDir.resolve("event").resolve(name);
+        String slug = ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator.slug(name);
+        String pkgId = "test." + slug;
+        Path folder = scriptsDir.resolve("event").resolve(pkgId);
         Files.createDirectories(folder);
         Files.writeString(folder.resolve("neomacro.yml"),
-                "name: " + name + "\nversion: 1.0.0\nauthor: test\n"
+                "package_id: " + pkgId + "\nname: " + slug + "\nversion: 1.0.0\nauthor: test\n"
                         + "config:\n  event:\n    on: [tick]\n");
         Files.writeString(folder.resolve("index.js"), source);
         return manager.discover().stream()
-                .filter(e -> e.name().equals(name))
+                .filter(e -> e.name().equals(slug))
                 .findFirst()
-                .orElseThrow(() -> new AssertionError("entry not discovered: " + name));
+                .orElseThrow(() -> new AssertionError("entry not discovered: " + slug));
     }
 
     private static void assertEventually(java.util.function.Supplier<Boolean> condition,

@@ -101,7 +101,7 @@ class Draw2DElementScenariosTest {
                     + " scriptErrors=" + e2e.scriptErrors());
 
             var port = e2e.adapter().renderPort();
-            String owner = "g032b-element";
+            String owner = "g032b_element";
             assertEquals(List.of("add:" + owner + ":elem:0"), port.events(),
                     "element z changes stay inside core: no port traffic at all");
 
