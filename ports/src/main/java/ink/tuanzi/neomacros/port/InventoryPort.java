@@ -20,6 +20,7 @@ import java.util.function.Supplier;
  *       offhand, 41-42 body/saddle on builds whose inventory reports 43 slots
  *       (verified identical on 1.21.6 and 26.1.2/26.2/26.3).</li>
  *   <li><b>Whole-screen menu order</b> ({@link #menuSlot(int)},
+ *       {@link #allMenuItems()}, {@link #regionSlots(String)},
  *       {@link #regionOf(int)}, {@link #slotPos(int)}, {@link #slotUnderMouse()}):
  *       indices into the open menu's slot list, container rows first and the
  *       player rows last; the player's own menu is 46 slots (0 result, 1-4
@@ -122,6 +123,32 @@ public interface InventoryPort {
         return Optional.empty();
     }
 
+    /**
+     * Returns all non-empty stacks of the currently open container menu (menu
+     * slot order, container rows first and player rows last) with slot
+     * indices; the player's own menu answers when no container screen is open.
+     */
+    default java.util.function.Supplier<List<IndexedStack>> allMenuItems() {
+        return List::of;
+    }
+
+    /** Counts occurrences of one item id across the open container menu. */
+    default int menuCountOf(String item) {
+        return 0;
+    }
+
+    /**
+     * The menu slot indices of one named region of the currently open menu
+     * (the same vocabulary {@link #regionOf(int)} reports), in slot order; an
+     * empty list for a region name this menu does not have, empty when no
+     * menu is open (the player's own menu answers when no container screen is
+     * open).
+     *
+     * @param region region name per the {@link #regionOf(int)} vocabulary
+     */
+    default java.util.Optional<List<Integer>> regionSlots(String region) {
+        return java.util.Optional.empty();
+    }
     /**
      * Returns the live container state (e.g. furnace {@code isLit},
      * {@code burnProgress}, {@code litProgress}) keyed by member name; an

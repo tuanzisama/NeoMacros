@@ -2410,6 +2410,162 @@ public final class PlayerApi {
         public ItemStack getBoots() {
             return slot(36);
         }
+
+        // === player-order write face ===
+        // The click protocol only speaks whole-menu slot order, so the
+        // player-inventory indexes translate onto the player menu's fixed
+        // layout before the click goes out (since 0.8.0; previously the raw
+        // index hit whatever menu slot shared the number, silently clicking
+        // the wrong slot).
+
+        /**
+         * Translates one player-inventory slot index onto the player menu's
+         * fixed layout: 0-8 hotbar {@code ->} 36-44, 9-35 main identity,
+         * 36-39 boots..helmet {@code ->} 8..5, 40 offhand {@code ->} 45.
+         */
+        private static int playerToMenuSlot(int slot) {
+            if (slot >= 0 && slot <= 8) {
+                return slot + 36;
+            }
+            if (slot >= 9 && slot <= 35) {
+                return slot;
+            }
+            if (slot >= 36 && slot <= 39) {
+                // boots..helmet reverse onto the menu's helmet..boots band
+                return 8 - (slot - 36);
+            }
+            if (slot == 40) {
+                return 45;
+            }
+            throw new IllegalArgumentException(
+                    "no player-menu slot for player-inventory index: " + slot);
+        }
+
+        /**
+         * Guards the player-order write face: a container menu owning the
+         * connection would turn a translated click into a packet for the
+         * wrong menu, so those actions require the player's own menu.
+         */
+        private int requirePlayerMenuSlot(int slot) {
+            var info = inventoryPort().openedContainer().orElse(null);
+            if (info != null && info.containerId() != 0) {
+                throw new IllegalStateException(
+                        "a container menu is open; player-inventory actions need the player's own"
+                                + " menu (close the container, or act through the container handle"
+                                + " with menu slots)");
+            }
+            return playerToMenuSlot(slot);
+        }
+
+        /**
+         * Clicks a player-inventory slot (button 0 = left, 1 = right; shift
+         * = quick move). The index is player-inventory order and translates
+         * onto the player menu before the click goes out; a container menu
+         * being open rejects the action.
+         * @zh 点击玩家物品栏槽位（button 0 = 左键，1 = 右键；shift = 快速移动）。槽位为玩家物品栏序号，点击前翻译到玩家菜单；容器菜单打开时拒绝该动作。
+         * @zh-param slot 玩家物品栏槽位号
+         */
+        @ApiSince("0.1.0")
+        @ApiLoader("*")
+        @ApiMC("*")
+        @Override
+        public CompletableFuture<Void> click(int slot, int button, boolean shift) {
+            return super.click(requirePlayerMenuSlot(slot), button, shift);
+        }
+
+        /**
+         * Quick-moves a player-inventory slot to the other side (player
+         * order, translated; a container menu being open rejects).
+         * @zh 快速移动玩家物品栏槽位（玩家物品栏序号，自动翻译；容器菜单打开时拒绝）。
+         * @zh-param slot 玩家物品栏槽位号
+         */
+        @ApiSince("0.1.0")
+        @ApiLoader("*")
+        @ApiMC("*")
+        @Override
+        public CompletableFuture<Void> quickMove(int slot) {
+            return super.quickMove(requirePlayerMenuSlot(slot));
+        }
+
+        /**
+         * Drops the stack from a player-inventory slot (player order,
+         * translated: 40 drops the offhand; a container menu being open
+         * rejects).
+         * @zh 丢弃玩家物品栏槽位中的物品（all = 全部）。玩家物品栏序号自动翻译（40 = 丢副手）；容器菜单打开时拒绝。
+         * @zh-param slot 玩家物品栏槽位号
+         */
+        @ApiSince("0.1.0")
+        @ApiLoader("*")
+        @ApiMC("*")
+        @Override
+        public CompletableFuture<Void> drop(int slot, boolean all) {
+            return super.drop(requirePlayerMenuSlot(slot), all);
+        }
+
+        /**
+         * Swaps a player-inventory slot with a hotbar slot (0..8, or 40 for
+         * the offhand; the swapped index is player order, translated; a
+         * container menu being open rejects).
+         * @zh 将玩家物品栏槽位与快捷栏槽位交换（0..8，或 40 = 副手；被交换槽位为玩家物品栏序号，自动翻译；容器菜单打开时拒绝）。
+         * @zh-param slot 玩家物品栏槽位号
+         */
+        @ApiSince("0.1.0")
+        @ApiLoader("*")
+        @ApiMC("*")
+        @Override
+        public CompletableFuture<Void> swapHotbar(int slot, int hotbarIndex) {
+            return super.swapHotbar(requirePlayerMenuSlot(slot), hotbarIndex);
+        }
+
+        /**
+         * Picks the player-inventory slot up, then gathers every matching
+         * stack onto the cursor (player order, translated; a container menu
+         * being open rejects).
+         * @zh 拿起玩家物品栏槽位物品，再把所有可合并堆聚拢到光标（玩家物品栏序号，自动翻译；容器菜单打开时拒绝）。
+         * @zh-param slot 玩家物品栏槽位号
+         */
+        @ApiSince("0.3.0")
+        @ApiLoader("*")
+        @ApiMC("*")
+        @Override
+        public CompletableFuture<Void> grabAll(int slot) {
+            int menuSlot = requirePlayerMenuSlot(slot);
+            return inventoryPort().click(menuSlot, 0, false)
+                    .thenCompose(v -> inventoryPort().pickupAll(menuSlot));
+        }
+
+        /**
+         * Places the cursor stack split across two empty player-inventory
+         * slots (player order, translated; a container menu being open
+         * rejects).
+         * @zh 将光标堆拆放到两个空的玩家物品栏槽（玩家物品栏序号，自动翻译；容器菜单打开时拒绝）。
+         */
+        @ApiSince("0.3.0")
+        @ApiLoader("*")
+        @ApiMC("*")
+        @Override
+        public CompletableFuture<Void> split(int slot1, int slot2) {
+            int menu1 = requirePlayerMenuSlot(slot1);
+            int menu2 = requirePlayerMenuSlot(slot2);
+            return inventoryPort().click(menu1, 1, false)
+                    .thenCompose(v -> inventoryPort().click(menu2, 0, false));
+        }
+
+        /**
+         * Quick-moves every slot that can merge with the given
+         * player-inventory slot's stack; returns the moved item count
+         * (player order, translated; a container menu being open rejects).
+         * @zh 快速移动所有可与指定玩家物品栏槽位物品合并的槽。返回移动的物品总数（玩家物品栏序号，自动翻译；容器菜单打开时拒绝）。
+         * @zh-param slot 玩家物品栏槽位号
+         */
+        @ApiSince("0.3.0")
+        @ApiLoader("*")
+        @ApiMC("*")
+        @Override
+        public CompletableFuture<Integer> quickAll(int slot,
+                @ApiOptional Integer button) {
+            return super.quickAll(requirePlayerMenuSlot(slot), button);
+        }
     }
 
     /**
@@ -4755,14 +4911,19 @@ public final class PlayerApi {
      * Live inventory handle: slot reads re-query the inventory port on every
      * access; actions dispatch on the main thread and resolve once processed.
      *
-     * <p>Two slot index spaces stay distinct: {@link #slot(int)},
-     * {@link #findAll(String)} and the equipment getters take the player
-     * inventory order (0-8 hotbar, 9-35 main, 36-39 armor, 40 offhand),
-     * while {@link #regionOf(int)}, {@link #getSlotPos(int)} and
-     * {@link #getSlotUnderMouse()} take whole-screen menu indices
-     * (container rows first, player rows last).</p>
+     * <p>Since 0.8.0 each handle family speaks one slot coordinate end to
+     * end. Container-family handles ({@code ContainerInventory},
+     * {@code FurnaceInventory}, ...) index the open menu in whole-screen
+     * slot order for every read and write (container rows first, player rows
+     * last), so {@code slot}, {@code items}, {@code findAll}, {@code
+     * countOf}, {@code getSlots}, {@code drop} and {@code click} all share
+     * one coordinate. The player handle ({@code PlayerInventory}) keeps the
+     * player-inventory order (0-8 hotbar, 9-35 main, 36-39 armor, 40
+     * offhand) for reads and translates it onto the player menu for writes,
+     * while its region queries ({@code regionOf}, {@code getSlotPos},
+     * {@code getSlots}) stay whole-screen menu indices.</p>
      *
-     * @zh 物品栏句柄：槽位读取每次都重新查询物品栏端口；操作在主线程派发，处理完成后落定。两套槽位序号并存：{@code slot/findAll} 与装备读取用玩家物品栏序号（0-8 快捷栏、9-35 主背包、36-39 护甲、40 副手）；{@code regionOf/slotPos/slotUnderMouse} 用整屏菜单序号（容器行在前、玩家行在后）。
+     * @zh 物品栏句柄：槽位读取每次都重新查询物品栏端口；操作在主线程派发，处理完成后落定。0.8.0 起每个句柄家族读写使用单一槽位坐标系：容器家族句柄（{@code ContainerInventory}、{@code FurnaceInventory} 等）的全部读写都用打开菜单的整屏槽位序号（容器行在前、玩家行在后），{@code slot}、{@code items}、{@code findAll}、{@code countOf}、{@code getSlots}、{@code drop}、{@code click} 同坐标系；玩家背包句柄读侧保持玩家物品栏序号（0-8 快捷栏、9-35 主背包、36-39 护甲、40 副手）并写侧自动翻译到玩家菜单，其区域查询（{@code regionOf}、{@code getSlotPos}、{@code getSlots}）仍为整屏菜单序号。
      */
     @ApiClass(name = "Inventory", kind = ApiClassKind.HANDLE)
     public static class Inventory implements ink.tuanzi.neomacros.core.api.ScriptHandle {
@@ -4775,6 +4936,47 @@ public final class PlayerApi {
             this.title = title;
             this.kind = kind;
             this.size = size;
+        }
+
+        /**
+         * Whether this handle's read and write faces speak whole-screen menu
+         * slot order. Every container-family handle does (container rows
+         * first, player rows last); only the player handle itself (player
+         * inventory order) and the creative handle (item-list face) do not.
+         * @zh 此句柄的读写面是否使用整屏菜单槽位序号：容器家族句柄均为是；
+         * 仅玩家背包句柄（玩家物品栏序号）与创造句柄（物品列表面）除外。
+         */
+        protected boolean menuScoped() {
+            return !"player".equals(kind) && !"creative".equals(kind);
+        }
+
+        /**
+         * The live non-empty stacks this handle reads: menu order for
+         * container handles, player-inventory order for the player handle.
+         * A {@code region} filter always enumerates the open menu (menu slot
+         * order) limited to that region's slots.
+         */
+        private List<ink.tuanzi.neomacros.port.InventoryPort.IndexedStack> readAll(String region) {
+            // Region filtering is a menu-order query: it answers over the
+            // open menu on every handle (player handle included), so the
+            // returned slot indices match getSlots/regionOf/drop.
+            List<ink.tuanzi.neomacros.port.InventoryPort.IndexedStack> all =
+                    (region != null || menuScoped())
+                    ? inventoryPort().allMenuItems().get()
+                    : inventoryPort().allItems().get();
+            if (region == null) {
+                return all;
+            }
+            java.util.Set<Integer> allowed = new java.util.HashSet<>(
+                    inventoryPort().regionSlots(region).orElse(List.of()));
+            List<ink.tuanzi.neomacros.port.InventoryPort.IndexedStack> out =
+                    new java.util.ArrayList<>();
+            for (var entry : all) {
+                if (allowed.contains(entry.slot())) {
+                    out.add(entry);
+                }
+            }
+            return out;
         }
 
         /** The inventory display title.
@@ -4807,40 +5009,60 @@ public final class PlayerApi {
             return size;
         }
 
-        /** Reads the stack at a slot, or undefined when out of range or empty.
-         * @zh 读取指定槽位的物品；越界或空槽为 undefined。 */
+        /**
+         * Reads the stack at a slot, or undefined when out of range or empty.
+         * Container handles index the open menu (whole-screen slot order,
+         * container rows first and player rows last; since 0.8.0 this face
+         * covers the container rows too); the player handle indexes the
+         * player inventory (0-8 hotbar, 9-35 main, 36-39 armor, 40 offhand).
+         * @zh 读取指定槽位的物品；越界或空槽为 undefined。容器句柄按打开菜单的整屏槽位序号取值（容器行在前、玩家行在后；0.8.0 起此面覆盖容器区）；玩家背包句柄按玩家物品栏序号（0-8 快捷栏、9-35 主背包、36-39 盔甲、40 副手）。 */
         @ApiSince("0.1.0")
         @ApiLoader("*")
         @ApiMC("*")
         public ItemStack slot(int index) {
+            if (menuScoped()) {
+                return inventoryPort().menuSlot(index)
+                        .map(ItemStack::of)
+                        .orElse(null);
+            }
             return inventoryPort().slot(index)
                     .map(ItemStack::of)
                     .orElse(null);
         }
 
-        /** All non-empty stacks keyed by their slot index; every value is a
+        /**
+         * All non-empty stacks keyed by their slot index; every value is a
          * full {@code ItemStack} handle, the same type {@code slot()} returns.
-         * @zh 全部非空物品，按槽位号键控；每个值都是完整的 {@code ItemStack} 句柄，与 {@code slot()} 返回值同类型。 */
+         * Container handles key the open menu (whole-screen slot order);
+         * the player handle keys the player inventory.
+         * @zh 全部非空物品，按槽位号键控；每个值都是完整的 {@code ItemStack} 句柄，与 {@code slot()} 返回值同类型。容器句柄按打开菜单的整屏槽位序号键控；玩家背包句柄按玩家物品栏序号键控。 */
         @ApiSince("0.3.0")
         @ApiLoader("*")
         @ApiMC("*")
         public Map<Integer, ItemStack> getItems() {
             Map<Integer, ItemStack> out = new java.util.LinkedHashMap<>();
-            for (var entry : inventoryPort().allItems().get()) {
+            for (var entry : readAll(null)) {
                 out.put(entry.slot(), ItemStack.of(entry.stack()));
             }
             return out;
         }
 
-        /** Slot indices holding the given item id, in order.
-         * @zh 持有指定物品 id 的槽位号列表（按序）。 */
+        /**
+         * Slot indices holding the given item id, in order. With an optional
+         * {@code region} (since 0.8.0), the query answers over the open menu
+         * limited to that region's slots, in menu slot order; without it the
+         * handle's own face answers (menu order on container handles,
+         * player-inventory order on the player handle).
+         * @zh 持有指定物品 id 的槽位号列表（按序）。可选 {@code region}（0.8.0 起）时查询在打开菜单的该区域内作答，返回菜单槽位号；省略时按句柄自身的坐标系（容器句柄为菜单序号，玩家背包句柄为玩家物品栏序号）。
+         * @zh-param region 区域名（regionOf 词表），限定查询范围
+         */
         @ApiSince("0.2.0")
         @ApiLoader("*")
         @ApiMC("*")
-        public List<Integer> findAll(String itemId) {
+        public List<Integer> findAll(String itemId, @ApiOptional String region) {
             String wanted = ItemStack.namespaced(itemId);
             List<Integer> hits = new java.util.ArrayList<>();
-            for (var entry : inventoryPort().allItems().get()) {
+            for (var entry : readAll(region)) {
                 if (entry.stack().id().equals(wanted)) {
                     hits.add(entry.slot());
                 }
@@ -4854,7 +5076,7 @@ public final class PlayerApi {
         @ApiLoader("*")
         @ApiMC("*")
         public Integer findId(String itemId) {
-            List<Integer> hits = findAll(itemId);
+            List<Integer> hits = findAll(itemId, null);
             return hits.isEmpty() ? null : hits.get(0);
         }
 
@@ -4864,27 +5086,49 @@ public final class PlayerApi {
         @ApiLoader("*")
         @ApiMC("*")
         public boolean contains(String itemId) {
-            return !findAll(itemId).isEmpty();
+            return !findAll(itemId, null).isEmpty();
         }
 
-        /** Counts occurrences of one item id.
-         * @zh 统计某物品 id 的数量。 */
+        /**
+         * Counts occurrences of one item id (namespace optional). With an
+         * optional {@code region} (since 0.8.0) the count answers over the
+         * open menu limited to that region; without it the handle's own face
+         * answers.
+         * @zh 统计某物品 id 的数量（命名空间可省略）。可选 {@code region}（0.8.0 起）时在打开菜单的该区域内统计；省略时按句柄自身的坐标系统计。
+         * @zh-param region 区域名（regionOf 词表），限定统计范围
+         */
         @ApiSince("0.1.0")
         @ApiLoader("*")
         @ApiMC("*")
-        public int countOf(String item) {
-            return inventoryPort().countOf(item);
+        public int countOf(String item, @ApiOptional String region) {
+            String wanted = ItemStack.namespaced(item);
+            if (region != null) {
+                int total = 0;
+                for (var entry : readAll(region)) {
+                    if (entry.stack().id().equals(wanted)) {
+                        total += entry.stack().count();
+                    }
+                }
+                return total;
+            }
+            if (menuScoped()) {
+                return inventoryPort().menuCountOf(wanted);
+            }
+            return inventoryPort().countOf(wanted);
         }
 
-        /** Total item count per item id across the inventory.
-         * @zh 物品栏内按物品 id 聚合的总数量。 */
+        /**
+         * Total item count per item id across the inventory. Container
+         * handles aggregate the open menu; the player handle aggregates the
+         * player inventory.
+         * @zh 物品栏内按物品 id 聚合的总数量。容器句柄聚合打开菜单；玩家背包句柄聚合玩家物品栏。 */
         @ApiSince("0.3.0")
         @ApiLoader("*")
         @ApiMC("*")
         @ApiReadOnly
         public Map<String, Integer> getItemCount() {
             Map<String, Integer> out = new LinkedHashMap<>();
-            for (var entry : inventoryPort().allItems().get()) {
+            for (var entry : readAll(null)) {
                 out.merge(entry.stack().id(), entry.stack().count(), Integer::sum);
             }
             return out;
@@ -4912,7 +5156,8 @@ public final class PlayerApi {
             return inventoryPort().selectedHotbarSlot();
         }
 
-        /** First empty hotbar slot (0-8), or undefined when full. Reads the
+        /**
+         * First empty hotbar slot (0-8), or undefined when full. Reads the
          * player's own inventory, no GUI needed.
          * @zh 第一个空的快捷栏槽位（0-8）；全满为 undefined。读取玩家自身物品栏，无需打开界面。 */
         @ApiSince("0.3.0")
@@ -4920,10 +5165,14 @@ public final class PlayerApi {
         @ApiMC("*")
         @ApiReadOnly
         public Integer findFreeHotbarSlot() {
+            if (menuScoped()) {
+                return findFreeAmong(inventoryPort().regionSlots("hotbar").orElse(List.of()));
+            }
             return findFreeSlotIn(0, 9);
         }
 
-        /** First empty main-inventory slot (9-35), or undefined when full.
+        /**
+         * First empty main-inventory slot (9-35), or undefined when full.
          * Reads the player's own inventory, no GUI needed.
          * @zh 主背包（9-35）第一个空槽；全满为 undefined。读取玩家自身物品栏，无需打开界面。 */
         @ApiSince("0.3.0")
@@ -4931,6 +5180,9 @@ public final class PlayerApi {
         @ApiMC("*")
         @ApiReadOnly
         public Integer findFreeInventorySlot() {
+            if (menuScoped()) {
+                return findFreeAmong(inventoryPort().regionSlots("main").orElse(List.of()));
+            }
             return findFreeSlotIn(9, 36);
         }
 
@@ -4948,9 +5200,45 @@ public final class PlayerApi {
             return null;
         }
 
-        /** Clicks a slot (button 0 = left, 1 = right, 2 = middle-click clone
-         * in creative; shift = quick move).
-         * @zh 点击槽位（button 0 = 左键，1 = 右键，2 = 中键克隆（创造）；shift = 快速移动）。 */
+        /** First absent index of the given slot list over the live item map. */
+        private Integer findFreeAmong(List<Integer> candidates) {
+            java.util.Set<Integer> filled = new java.util.HashSet<>();
+            for (var entry : inventoryPort().allMenuItems().get()) {
+                filled.add(entry.slot());
+            }
+            for (int i : candidates) {
+                if (!filled.contains(i)) {
+                    return i;
+                }
+            }
+            return null;
+        }
+
+        /**
+         * The menu slot indices of one named region of the open menu, in
+         * slot order; an empty list for a region name this menu does not
+         * have, undefined without a menu (the player's own menu answers when
+         * no container screen is open). These are whole-screen menu slot
+         * numbers — the same coordinates {@code drop}, {@code click} and
+         * {@code regionOf} speak on container handles — so a loop over
+         * {@code getSlots("container")} can feed {@code drop} directly.
+         * @zh 打开菜单中一个区域的菜单槽位号列表（按槽位序）；此菜单没有的区域名返回空数组，无菜单时为 undefined（未开容器屏幕时由玩家自己的菜单作答）。返回值是整屏菜单槽位号——与容器句柄的 {@code drop}、{@code click}、{@code regionOf} 同坐标系——遍历 {@code getSlots("container")} 可直接喂给 {@code drop}。
+         * @zh-param region 区域名（regionOf 词表）：container/main/hotbar 及各菜单家族的专用区
+         */
+        @ApiSince("0.8.0")
+        @ApiLoader("*")
+        @ApiMC("*")
+        public List<Integer> getSlots(String region) {
+            return inventoryPort().regionSlots(region).orElse(null);
+        }
+
+        /**
+         * Clicks a slot (button 0 = left, 1 = right, 2 = middle-click clone
+         * in creative; shift = quick move). The slot is a whole-screen menu
+         * index (container rows first, player rows last).
+         * @zh 点击槽位（button 0 = 左键，1 = 右键，2 = 中键克隆（创造）；shift = 快速移动）。槽位为整屏菜单槽位号（容器行在前、玩家行在后）。
+         * @zh-param slot 菜单槽位号
+         */
         @ApiSince("0.1.0")
         @ApiLoader("*")
         @ApiMC("*")
@@ -4958,8 +5246,11 @@ public final class PlayerApi {
             return inventoryPort().click(slot, button, shift);
         }
 
-        /** Quick-moves a slot to the other inventory.
-         * @zh 将槽位物品快速移动到另一侧物品栏。 */
+        /**
+         * Quick-moves a slot to the other inventory (whole-screen menu index).
+         * @zh 将槽位物品快速移动到另一侧物品栏（整屏菜单槽位号）。
+         * @zh-param slot 菜单槽位号
+         */
         @ApiSince("0.1.0")
         @ApiLoader("*")
         @ApiMC("*")
@@ -4967,8 +5258,13 @@ public final class PlayerApi {
             return inventoryPort().quickMove(slot);
         }
 
-        /** Drops the stack from a slot.
-         * @zh 丢弃槽位中的物品（all = 全部）。 */
+        /**
+         * Drops the stack from a slot (whole-screen menu index: on a chest
+         * menu 0-53 are the container rows, so {@code drop} pairs with
+         * {@code getSlots}/{@code findAll} on container handles).
+         * @zh 丢弃槽位中的物品（all = 全部）。槽位为整屏菜单槽位号（箱子菜单 0-53 为容器区，容器句柄上与 {@code getSlots}/{@code findAll} 同坐标系配对）。
+         * @zh-param slot 菜单槽位号
+         */
         @ApiSince("0.1.0")
         @ApiLoader("*")
         @ApiMC("*")
@@ -4976,9 +5272,12 @@ public final class PlayerApi {
             return inventoryPort().drop(slot, all);
         }
 
-        /** Swaps a container slot with a hotbar slot (0..8, or 40 for the
-         * offhand).
-         * @zh 将容器槽位与快捷栏槽位交换（0..8，或 40 = 副手）。 */
+        /**
+         * Swaps a container slot with a hotbar slot (0..8, or 40 for the
+         * offhand). The swapped slot is a whole-screen menu index.
+         * @zh 将容器槽位与快捷栏槽位交换（0..8，或 40 = 副手）。被交换的槽位为整屏菜单槽位号。
+         * @zh-param slot 菜单槽位号
+         */
         @ApiSince("0.1.0")
         @ApiLoader("*")
         @ApiMC("*")
@@ -5004,9 +5303,13 @@ public final class PlayerApi {
             return inventoryPort().setSelectedHotbarSlot(index);
         }
 
-        /** Picks the slot up, then gathers every matching stack onto the
-         * cursor (the double-click collect semantics).
-         * @zh 拿起槽位物品，再把所有可合并堆聚拢到光标（双击聚拢语义）。 */
+        /**
+         * Picks the slot up, then gathers every matching stack onto the
+         * cursor (the double-click collect semantics). Whole-screen menu
+         * index.
+         * @zh 拿起槽位物品，再把所有可合并堆聚拢到光标（双击聚拢语义）。整屏菜单槽位号。
+         * @zh-param slot 菜单槽位号
+         */
         @ApiSince("0.3.0")
         @ApiLoader("*")
         @ApiMC("*")
@@ -5017,9 +5320,10 @@ public final class PlayerApi {
         /**
          * Places the cursor stack split across two empty slots: one item
          * into the first, the rest into the second. Both slots must be empty
-         * and distinct; the server arbitrates violations.
+         * and distinct; the server arbitrates violations. Whole-screen menu
+         * indices.
          *
-         * @zh 将光标上的堆拆放到两个空槽：第一槽放 1 个，其余放第二槽。两槽需为空且不同；违例由服务端裁决。
+         * @zh 将光标上的堆拆放到两个空槽：第一槽放 1 个，其余放第二槽。两槽需为空且不同；违例由服务端裁决。整屏菜单槽位号。
          */
         @ApiSince("0.3.0")
         @ApiLoader("*")

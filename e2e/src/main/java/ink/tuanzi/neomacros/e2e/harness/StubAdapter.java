@@ -1059,6 +1059,38 @@ public final class StubAdapter implements NeomacrosAdapter {
         }
 
         @Override
+        public java.util.function.Supplier<List<IndexedStack>> allMenuItems() {
+            return () -> menuSlots.entrySet().stream()
+                    .map(entry -> new IndexedStack(entry.getKey(), entry.getValue()))
+                    .toList();
+        }
+
+        @Override
+        public int menuCountOf(String item) {
+            int count = 0;
+            for (ink.tuanzi.neomacros.port.model.ItemStackData stack : menuSlots.values()) {
+                if (stack.id().equals(item)) {
+                    count += stack.count();
+                }
+            }
+            return count;
+        }
+
+        @Override
+        public java.util.Optional<List<Integer>> regionSlots(String region) {
+            if (region == null) {
+                return java.util.Optional.empty();
+            }
+            var out = new java.util.ArrayList<Integer>();
+            for (var entry : new java.util.TreeMap<>(regions).entrySet()) {
+                if (region.equals(entry.getValue())) {
+                    out.add(entry.getKey());
+                }
+            }
+            return java.util.Optional.of(out);
+        }
+
+        @Override
         public java.util.Map<String, Object> containerState() {
             return state;
         }

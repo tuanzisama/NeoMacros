@@ -40,12 +40,14 @@ class InventoryApiActionsTest {
 
     private RecordingInventory port;
     private PlayerApi.Inventory inventory;
+    private PlayerApi.PlayerInventory playerInventory;
 
     @BeforeEach
     void install() {
         port = new RecordingInventory();
         ScriptApiEnvironment.install(null, new InventoryOnlyAdapter(port));
         inventory = new PlayerApi.Inventory("Chest", "chest", 27);
+        playerInventory = new PlayerApi.PlayerInventory();
     }
 
     @AfterEach
@@ -82,7 +84,7 @@ class InventoryApiActionsTest {
         port.put(0, new ItemStackData("minecraft:stone", 1, "Stone"));
         port.put(1, new ItemStackData("minecraft:stone", 1, "Stone"));
         port.put(3, new ItemStackData("minecraft:stone", 1, "Stone"));
-        assertEquals(2, inventory.findFreeHotbarSlot());
+        assertEquals(2, playerInventory.findFreeHotbarSlot());
     }
 
     @Test
@@ -90,7 +92,7 @@ class InventoryApiActionsTest {
         for (int i = 0; i < 9; i++) {
             port.put(i, new ItemStackData("minecraft:stone", 1, "Stone"));
         }
-        assertNull(inventory.findFreeHotbarSlot());
+        assertNull(playerInventory.findFreeHotbarSlot());
     }
 
     @Test
@@ -99,8 +101,8 @@ class InventoryApiActionsTest {
             port.put(i, new ItemStackData("minecraft:stone", 1, "Stone"));
         }
         port.put(9, new ItemStackData("minecraft:stone", 1, "Stone"));
-        assertNull(inventory.findFreeHotbarSlot());
-        assertEquals(10, inventory.findFreeInventorySlot());
+        assertNull(playerInventory.findFreeHotbarSlot());
+        assertEquals(10, playerInventory.findFreeInventorySlot());
     }
 
     @Test
@@ -108,7 +110,7 @@ class InventoryApiActionsTest {
         port.put(1, new ItemStackData("minecraft:diamond", 3, "Diamond"));
         port.put(5, new ItemStackData("minecraft:diamond", 2, "Diamond"));
         port.put(2, new ItemStackData("minecraft:apple", 1, "Apple"));
-        Map<String, Integer> counts = inventory.getItemCount();
+        Map<String, Integer> counts = playerInventory.getItemCount();
         assertEquals(5, counts.get("minecraft:diamond"));
         assertEquals(1, counts.get("minecraft:apple"));
         assertEquals(2, counts.size());

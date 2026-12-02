@@ -79,8 +79,10 @@ class InventoryActionScenariosTest {
                     "report was: " + report + " reports=" + e2e.bridge().all());
             assertEquals(List.of(
                     "selectHotbar:3",
-                    "click:0:0",
-                    "pickupAll:0",
+                    // player-inventory slot 0 (hotbar) translates onto player
+                    // menu slot 36 before the click goes out
+                    "click:36:0",
+                    "pickupAll:36",
                     "closeAndDrop"), stub.actions(),
                     "action log was: " + stub.actions());
         }

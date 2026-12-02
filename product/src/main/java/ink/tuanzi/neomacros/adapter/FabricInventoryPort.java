@@ -314,6 +314,64 @@ public final class FabricInventoryPort implements InventoryPort {
     }
 
     @Override
+    public java.util.function.Supplier<List<InventoryPort.IndexedStack>> allMenuItems() {
+        return () -> MainThread.run(() -> {
+            List<InventoryPort.IndexedStack> out = new ArrayList<>();
+            var menu = player() != null ? player().containerMenu : null;
+            if (menu == null) {
+                return out;
+            }
+            var items = menu.getItems();
+            for (int i = 0; i < items.size(); i++) {
+                ItemStack stack = items.get(i);
+                if (!stack.isEmpty()) {
+                    out.add(new InventoryPort.IndexedStack(i, stackDataOf(stack)));
+                }
+            }
+            return out;
+        });
+    }
+
+    @Override
+    public int menuCountOf(String item) {
+        Integer count = MainThread.run(() -> {
+            var menu = player() != null ? player().containerMenu : null;
+            if (menu == null) {
+                return 0;
+            }
+            int total = 0;
+            for (ItemStack stack : menu.getItems()) {
+                if (!stack.isEmpty() && idOf(stack).equals(item)) {
+                    total += stack.getCount();
+                }
+            }
+            return total;
+        });
+        return count != null ? count : 0;
+    }
+
+    @Override
+    public java.util.Optional<List<Integer>> regionSlots(String region) {
+        return MainThread.run(() -> {
+            var menu = player() != null ? player().containerMenu : null;
+            if (menu == null || region == null) {
+                return java.util.Optional.<List<Integer>>empty();
+            }
+            // Same kind source as regionOf so both faces always agree on
+            // which region a slot belongs to.
+            String kind = menuKind(menu);
+            int size = menu.getItems().size();
+            List<Integer> out = new ArrayList<>();
+            for (int i = 0; i < size; i++) {
+                if (region.equals(regionName(kind, size, i))) {
+                    out.add(i);
+                }
+            }
+            return java.util.Optional.<List<Integer>>of(java.util.List.copyOf(out));
+        });
+    }
+
+    @Override
     public java.util.Map<String, Object> containerState() {
         return MainThread.run(() -> {
             var menu = player() != null ? player().containerMenu : null;
