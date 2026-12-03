@@ -278,11 +278,11 @@ public final class NeoMacrosClothConfig {
                         })
                         .build());
 
-        builder.setSavingRunnable(() -> {
+        builder.setSavingRunnable(() -> ServiceWorker.execute(() -> {
             NeoMacrosFabric.saveConfig();
             NeoMacrosFabric.restartWebIfRunning();
             NeoMacrosFabric.restartMcpIfRunning();
-        });
+        }));
         return builder.build();
     }
 }

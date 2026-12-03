@@ -39,7 +39,7 @@ public final class WebServer {
     private final CorsPolicy cors;
     private volatile HostPolicy hosts;
 
-    private HttpServer server;
+    private volatile HttpServer server;
     private ExecutorService executor;
     private ScheduledExecutorService heartbeat;
     private volatile long startedAt;
@@ -83,9 +83,9 @@ public final class WebServer {
             return thread;
         });
         server.setExecutor(executor);
-        server.start();
-        boundAddress = server.getAddress();
+        boundAddress = created.getAddress();
         startedAt = System.currentTimeMillis();
+        server.start();
         heartbeat = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread thread = new Thread(r, "neomacros-web-hb");
             thread.setDaemon(true);
@@ -93,6 +93,11 @@ public final class WebServer {
         });
         heartbeat.scheduleWithFixedDelay(this::heartbeat, 15, 15, TimeUnit.SECONDS);
         return boundAddress.getPort();
+    }
+
+    /** The scanned routes served by this server. */
+    public java.util.List<ApiRoute> routes() {
+        return router.routes();
     }
 
     /** Stops the service: closes the event streams, then stops the listener. */

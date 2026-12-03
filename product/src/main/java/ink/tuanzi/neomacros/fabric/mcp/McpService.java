@@ -56,8 +56,8 @@ public final class McpService {
     private Consumer<ScriptConsoleEvent> consoleDispatcher;
     private NetRing net;
     private Consumer<NetTraceEvent> netDispatcher;
-    private McpSessions sessions;
-    private McpServer server;
+    private volatile McpSessions sessions;
+    private volatile McpServer server;
     private volatile long startedAt;
 
     /**
@@ -78,17 +78,20 @@ public final class McpService {
 
     /** Whether the HTTP listener is up. */
     public boolean running() {
-        return server != null && server.running();
+        McpServer current = server;
+        return current != null && current.running();
     }
 
     /** The bound port, or 0 when stopped. */
     public int port() {
-        return server == null ? 0 : server.port();
+        McpServer current = server;
+        return current == null ? 0 : current.port();
     }
 
     /** The live session count, 0 while stopped. */
     public int sessionCount() {
-        return sessions == null ? 0 : sessions.count();
+        McpSessions current = sessions;
+        return current == null ? 0 : current.count();
     }
 
     /**
@@ -98,7 +101,7 @@ public final class McpService {
      * @throws BindException when the configured port is taken
      * @throws IllegalStateException when already running
      */
-    public int start() throws IOException {
+    public synchronized int start() throws IOException {
         if (running()) {
             throw new IllegalStateException("the mcp service is already running");
         }
@@ -125,11 +128,12 @@ public final class McpService {
     }
 
     /** Stops the service and detaches the capture dispatchers. */
-    public void stop() {
-        if (server == null) {
+    public synchronized void stop() {
+        McpServer current = server;
+        if (current == null) {
             return;
         }
-        server.stop();
+        current.stop();
         if (logTap != null) {
             logTap.remove();
             logTap = null;

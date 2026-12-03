@@ -46,13 +46,13 @@ final class UpdateCommands {
                         return 0;
                     }
                     NeoMacrosFabric.configOptions().update.ignoredVersion = notice.key();
-                    NeoMacrosFabric.saveConfig();
+                    ServiceWorker.execute(NeoMacrosFabric::saveConfig);
                     feedback(chat, "neomacros.cmd.update.ignored", Msg.dim(notice.latestVersion()));
                     return Command.SINGLE_SUCCESS;
                 }))
                 .then(literal("clear-ignore").executes(ctx -> {
                     NeoMacrosFabric.configOptions().update.ignoredVersion = "";
-                    NeoMacrosFabric.saveConfig();
+                    ServiceWorker.execute(NeoMacrosFabric::saveConfig);
                     feedback(chat, "neomacros.cmd.update.ignore_cleared");
                     return Command.SINGLE_SUCCESS;
                 }));

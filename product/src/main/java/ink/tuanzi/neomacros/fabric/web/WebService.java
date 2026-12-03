@@ -9,7 +9,6 @@ import ink.tuanzi.neomacros.fabric.web.auth.DeviceRegistry;
 import ink.tuanzi.neomacros.fabric.web.auth.Nm1Verifier;
 import ink.tuanzi.neomacros.fabric.web.auth.NonceStore;
 import ink.tuanzi.neomacros.fabric.web.console.ConsoleRing;
-import ink.tuanzi.neomacros.fabric.web.http.ApiRoute;
 import ink.tuanzi.neomacros.fabric.web.http.AuthFilter;
 import ink.tuanzi.neomacros.fabric.web.http.CorsPolicy;
 import ink.tuanzi.neomacros.fabric.web.http.WebServer;
@@ -73,8 +72,8 @@ public final class WebService {
     private NetRing net;
     private Consumer<NetTraceEvent> netDispatcher;
     private ink.tuanzi.neomacros.fabric.web.memory.MemoryRing memory;
-    private SseHub sse;
-    private WebServer server;
+    private volatile SseHub sse;
+    private volatile WebServer server;
 
     /**
      * Creates the service. The pairing store, request table, and device
@@ -117,12 +116,14 @@ public final class WebService {
 
     /** Whether the HTTP listener is up. */
     public boolean running() {
-        return server != null && server.running();
+        WebServer current = server;
+        return current != null && current.running();
     }
 
     /** The bound port, or 0 when stopped. */
     public int port() {
-        return server == null ? 0 : server.port();
+        WebServer current = server;
+        return current == null ? 0 : current.port();
     }
 
     /**
@@ -131,7 +132,7 @@ public final class WebService {
      * @throws BindException when the configured port is taken
      * @throws IllegalStateException when already running
      */
-    public int start() throws IOException {
+    public synchronized int start() throws IOException {
         if (running()) {
             throw new IllegalStateException("the web service is already running");
         }
@@ -152,23 +153,31 @@ public final class WebService {
                 cors::allowsOrigin, pairRequestListener, devices, hub, ring,
                 consoleRing, netRing, memoryRing);
         var marketplaceController = new ink.tuanzi.neomacros.fabric.web.v1.MarketplaceApiV1(marketplace);
-        // The contract document is built over the live route set (the docs
-        // endpoint included), then rebuilt with the bound port once known.
+        // The OpenAPI contract is built lazily on first /api-docs request over
+        // the server's scanned routes and bound port, keeping service startup
+        // free of reflection schema generation.
         var document = new java.util.concurrent.atomic.AtomicReference<
                 com.google.gson.JsonElement>();
-        DocsRoutes docs = new DocsRoutes(document::get);
-        List<ApiRoute> routes = new ArrayList<>(ApiRoute.scan(controller));
-        routes.addAll(ApiRoute.scan(marketplaceController));
-        routes.addAll(ApiRoute.scan(docs));
-        var meta = backend.meta();
-        OpenApiGenerator generator = new OpenApiGenerator(routes,
-                "NeoMacros Web Panel API", meta.modVersion(), meta.gameVersion(), 0);
-        document.set(generator.generate());
+        var httpRef = new java.util.concurrent.atomic.AtomicReference<WebServer>();
+        DocsRoutes docs = new DocsRoutes(() -> {
+            com.google.gson.JsonElement cached = document.get();
+            if (cached != null) {
+                return cached;
+            }
+            WebServer current = httpRef.get();
+            if (current == null) {
+                return null;
+            }
+            var meta = backend.meta();
+            com.google.gson.JsonElement built = new OpenApiGenerator(current.routes(),
+                    "NeoMacros Web Panel API", meta.modVersion(), meta.gameVersion(),
+                    current.port()).generate();
+            return document.compareAndSet(null, built) ? built : document.get();
+        });
         WebServer http = new WebServer(controller, hub, auth, cors,
                 controller, marketplaceController, docs);
+        httpRef.set(http);
         int bound = http.start(scope, configuredPort.getAsInt());
-        document.set(new OpenApiGenerator(routes, "NeoMacros Web Panel API",
-                meta.modVersion(), meta.gameVersion(), bound).generate());
         this.logs = ring;
         this.console = consoleRing;
         this.net = netRing;
@@ -208,21 +217,25 @@ public final class WebService {
         return bound;
     }
 
-    /** Stops the service: goodbye event, brief drain, then close. */
-    public void stop() {
-        if (server == null) {
+    /** Stops the service: goodbye event, brief drain when clients are connected, then close. */
+    public synchronized void stop() {
+        WebServer currentServer = server;
+        if (currentServer == null) {
             return;
         }
-        if (sse != null) {
-            sse.broadcast("server:shutdown", "");
-            try {
-                Thread.sleep(300);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+        SseHub currentSse = sse;
+        if (currentSse != null) {
+            if (currentSse.connectionCount() > 0) {
+                currentSse.broadcast("server:shutdown", "");
+                try {
+                    Thread.sleep(300);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
             }
-            sse.closeAll();
+            currentSse.closeAll();
         }
-        server.stop();
+        currentServer.stop();
         events.detach();
         if (logTap != null) {
             logTap.remove();
@@ -314,12 +327,14 @@ public final class WebService {
 
     /** The live editor sessions (empty while the service is stopped). */
     public List<SseHub.SessionInfo> sessions() {
-        return sse == null ? List.of() : sse.sessions();
+        SseHub current = sse;
+        return current == null ? List.of() : current.sessions();
     }
 
     /** Closes one live editor session; false for an unknown id. */
     public boolean disconnectSession(String id) {
-        return sse != null && sse.disconnect(id);
+        SseHub current = sse;
+        return current != null && current.disconnect(id);
     }
 
     /** All paired devices (the command listing). */
@@ -339,8 +354,10 @@ public final class WebService {
 
     /** The current status for the command surface. */
     public Status status() {
-        return new Status(running(), port(), listenScope.get(),
-                server == null ? 0 : server.uptimeMs(), devices.all().size());
+        WebServer current = server;
+        return new Status(current != null && current.running(),
+                current == null ? 0 : current.port(), listenScope.get(),
+                current == null ? 0 : current.uptimeMs(), devices.all().size());
     }
 
     /** The log ring (the SSE log feed for tests and diagnostics). */

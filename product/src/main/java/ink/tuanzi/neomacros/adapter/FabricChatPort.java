@@ -5,7 +5,6 @@ import ink.tuanzi.neomacros.port.model.ChatComponent;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 
-import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /**
@@ -344,25 +343,11 @@ public final class FabricChatPort implements ChatPort {
     }
 
     /**
-     * Marshals one GUI touch onto the game main thread and waits for it, so
-     * the caller observes completion ordering. Called from context loop
-     * threads; the main thread is running the game and will drain the task.
+     * Marshals one GUI touch onto the game main thread and waits for it (or
+     * runs inline when already on the main thread, avoiding reentrant-loop
+     * deadlocks during command and event dispatch).
      */
     private static void runOnMain(Runnable task) {
-        CompletableFuture<Void> done = new CompletableFuture<>();
-        Minecraft.getInstance().execute(() -> {
-            try {
-                task.run();
-            } finally {
-                done.complete(null);
-            }
-        });
-        try {
-            done.get(2, java.util.concurrent.TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException ignored) {
-            // timeouts surface as missing output rather than crashing the loop
-        }
+        MainThread.run(task);
     }
 }

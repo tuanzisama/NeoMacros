@@ -34,7 +34,7 @@ public final class McpServer {
     private final McpSessions sessions;
     private volatile HostPolicy hosts;
 
-    private HttpServer server;
+    private volatile HttpServer server;
     private ExecutorService executor;
     private volatile InetSocketAddress boundAddress;
 
@@ -65,8 +65,8 @@ public final class McpServer {
             return thread;
         });
         server.setExecutor(executor);
+        boundAddress = created.getAddress();
         server.start();
-        boundAddress = server.getAddress();
         return boundAddress.getPort();
     }
 

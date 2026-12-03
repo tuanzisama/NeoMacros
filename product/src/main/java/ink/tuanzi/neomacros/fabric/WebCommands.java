@@ -8,6 +8,7 @@ import ink.tuanzi.neomacros.port.ChatPort;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 
 import java.net.BindException;
+import java.util.concurrent.Executor;
 
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.argument;
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal;
@@ -16,7 +17,8 @@ import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal;
  * The {@code /neomacros editor} command surface — the single entry to the
  * web panel: deep links, session management, and paired-device
  * management. All feedback goes through localized chat lines on the mod
- * chat port; links are clickable.
+ * chat port; links are clickable. Blocking server lifecycle and persistence
+ * work runs on the service worker so the game thread never stalls.
  */
 final class WebCommands {
 
@@ -24,7 +26,11 @@ final class WebCommands {
     }
 
     /** The collaborators the commands act on. */
-    record Context(WebService web, LinkBuilder links, ChatPort chat) {
+    record Context(WebService web, LinkBuilder links, ChatPort chat, Executor worker) {
+
+        Context(WebService web, LinkBuilder links, ChatPort chat) {
+            this(web, links, chat, ServiceWorker::execute);
+        }
     }
 
     /**
@@ -43,16 +49,18 @@ final class WebCommands {
         // in insertion order, and `editor stop` must hit the subcommand.
         return literal("editor")
                 .executes(ctx -> {
-                    sendEditorLink(ctx.getSource(), context);
+                    context.worker().execute(() -> sendEditorLink(context));
                     return Command.SINGLE_SUCCESS;
                 })
                 .then(literal("stop").executes(ctx -> {
-                    if (!context.web().running()) {
-                        feedback(context, "neomacros.cmd.web.not_running");
-                        return 0;
-                    }
-                    context.web().stop();
-                    feedback(context, "neomacros.cmd.web.stopped");
+                    context.worker().execute(() -> {
+                        if (!context.web().running()) {
+                            feedback(context, "neomacros.cmd.web.not_running");
+                            return;
+                        }
+                        context.web().stop();
+                        feedback(context, "neomacros.cmd.web.stopped");
+                    });
                     return Command.SINGLE_SUCCESS;
                 }))
                 .then(literal("sessions").executes(ctx -> {
@@ -84,20 +92,22 @@ final class WebCommands {
                                     return builder.buildFuture();
                                 })
                                 .executes(ctx -> {
-                                    if (!context.web().running()) {
-                                        feedback(context,
-                                                "neomacros.cmd.web.not_running");
-                                        return 0;
-                                    }
                                     String id = StringArgumentType.getString(ctx, "id");
-                                    if (context.web().disconnectSession(id)) {
+                                    context.worker().execute(() -> {
+                                        if (!context.web().running()) {
+                                            feedback(context,
+                                                    "neomacros.cmd.web.not_running");
+                                            return;
+                                        }
+                                        if (context.web().disconnectSession(id)) {
+                                            feedback(context,
+                                                    "neomacros.cmd.web.disconnected", Msg.name(id));
+                                            return;
+                                        }
                                         feedback(context,
-                                                "neomacros.cmd.web.disconnected", Msg.name(id));
-                                        return Command.SINGLE_SUCCESS;
-                                    }
-                                    feedback(context,
-                                            "neomacros.cmd.web.unknown_session", Msg.name(id));
-                                    return 0;
+                                                "neomacros.cmd.web.unknown_session", Msg.name(id));
+                                    });
+                                    return Command.SINGLE_SUCCESS;
                                 })))
                 // Tokenless pairing decisions; the ids complete from the
                 // live pending set. Approve registers the browser, trust
@@ -107,30 +117,34 @@ final class WebCommands {
                                 .suggests(suggestPendingRequests(context))
                                 .executes(ctx -> {
                                     String id = StringArgumentType.getString(ctx, "id");
-                                    String deviceId = context.web().approvePairRequest(id);
-                                    if (deviceId != null) {
+                                    context.worker().execute(() -> {
+                                        String deviceId = context.web().approvePairRequest(id);
+                                        if (deviceId != null) {
+                                            feedback(context,
+                                                    "neomacros.cmd.web.approved", Msg.name(deviceId));
+                                            return;
+                                        }
                                         feedback(context,
-                                                "neomacros.cmd.web.approved", Msg.name(deviceId));
-                                        return Command.SINGLE_SUCCESS;
-                                    }
-                                    feedback(context,
-                                            "neomacros.cmd.web.no_pending_request", Msg.name(id));
-                                    return 0;
+                                                "neomacros.cmd.web.no_pending_request", Msg.name(id));
+                                    });
+                                    return Command.SINGLE_SUCCESS;
                                 })))
                 .then(literal("trust-host")
                         .then(argument("id", StringArgumentType.word())
                                 .suggests(suggestPendingRequests(context))
                                 .executes(ctx -> {
                                     String id = StringArgumentType.getString(ctx, "id");
-                                    String deviceId = context.web().trustPairRequest(id);
-                                    if (deviceId != null) {
+                                    context.worker().execute(() -> {
+                                        String deviceId = context.web().trustPairRequest(id);
+                                        if (deviceId != null) {
+                                            feedback(context,
+                                                    "neomacros.cmd.web.trusted", Msg.name(deviceId));
+                                            return;
+                                        }
                                         feedback(context,
-                                                "neomacros.cmd.web.trusted", Msg.name(deviceId));
-                                        return Command.SINGLE_SUCCESS;
-                                    }
-                                    feedback(context,
-                                            "neomacros.cmd.web.no_pending_request", Msg.name(id));
-                                    return 0;
+                                                "neomacros.cmd.web.no_pending_request", Msg.name(id));
+                                    });
+                                    return Command.SINGLE_SUCCESS;
                                 })))
                 .then(literal("deny")
                         .then(argument("id", StringArgumentType.word())
@@ -146,36 +160,42 @@ final class WebCommands {
                                     return 0;
                                 })))
                 .then(literal("untrust").executes(ctx -> {
-                    if (context.web().trustLoopback()) {
-                        context.web().setTrustLoopback(false);
-                        feedback(context, "neomacros.cmd.web.untrusted");
-                        return Command.SINGLE_SUCCESS;
-                    }
-                    feedback(context, "neomacros.cmd.web.not_trusted");
-                    return 0;
+                    context.worker().execute(() -> {
+                        if (context.web().trustLoopback()) {
+                            context.web().setTrustLoopback(false);
+                            feedback(context, "neomacros.cmd.web.untrusted");
+                            return;
+                        }
+                        feedback(context, "neomacros.cmd.web.not_trusted");
+                    });
+                    return Command.SINGLE_SUCCESS;
                 }))
                 .then(literal("devices").executes(ctx -> {
-                    var devices = context.web().devices();
-                    feedback(context, "neomacros.cmd.web.devices_header",
-                            Msg.num(devices.size()));
-                    for (var device : devices) {
-                        feedback(context, "neomacros.cmd.web.device_row",
-                                Msg.name(device.id()), Msg.dim(device.label()));
-                    }
+                    context.worker().execute(() -> {
+                        var devices = context.web().devices();
+                        feedback(context, "neomacros.cmd.web.devices_header",
+                                Msg.num(devices.size()));
+                        for (var device : devices) {
+                            feedback(context, "neomacros.cmd.web.device_row",
+                                    Msg.name(device.id()), Msg.dim(device.label()));
+                        }
+                    });
                     return Command.SINGLE_SUCCESS;
                 })
                         .then(literal("revoke")
                                 .then(argument("id", StringArgumentType.word())
                                         .executes(ctx -> {
                                             String id = StringArgumentType.getString(ctx, "id");
-                                            if (context.web().revokeDevice(id)) {
+                                            context.worker().execute(() -> {
+                                                if (context.web().revokeDevice(id)) {
+                                                    feedback(context,
+                                                            "neomacros.cmd.web.revoked", Msg.name(id));
+                                                    return;
+                                                }
                                                 feedback(context,
-                                                        "neomacros.cmd.web.revoked", Msg.name(id));
-                                                return Command.SINGLE_SUCCESS;
-                                            }
-                                            feedback(context,
-                                                    "neomacros.cmd.web.unknown_device", Msg.name(id));
-                                            return 0;
+                                                        "neomacros.cmd.web.unknown_device", Msg.name(id));
+                                            });
+                                            return Command.SINGLE_SUCCESS;
                                         }))));
     }
 
@@ -195,7 +215,7 @@ final class WebCommands {
      * The only success output is the starting hint — the link flows answer
      * with their own hint line plus the link itself.
      */
-    private static boolean ensureRunning(FabricClientCommandSource source, Context context) {
+    private static boolean ensureRunning(Context context) {
         if (context.web().running()) {
             return true;
         }
@@ -213,12 +233,13 @@ final class WebCommands {
     }
 
     /** Sends the clickable editor deep link (auto-starting the service). */
-    private static void sendEditorLink(FabricClientCommandSource source, Context context) {
-        if (!ensureRunning(source, context)) {
+    private static void sendEditorLink(Context context) {
+        if (!ensureRunning(context)) {
             return;
         }
+        String link = context.links().editorLink();
         feedback(context, "neomacros.cmd.web.editor.url");
-        sendLink(context, context.links().editorLink());
+        sendLink(context, link);
     }
 
     /** One chat line: the link itself, clickable, opening in the browser. */

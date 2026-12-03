@@ -7,13 +7,16 @@ import ink.tuanzi.neomacros.port.ChatPort;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 
 import java.net.BindException;
+import java.util.concurrent.Executor;
 
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal;
 
 /**
  * The {@code /neomacros mcp} command surface: start/stop for the MCP agent
  * server and the endpoint line for agent configs, whose click copies the
- * URL. All feedback goes through the mod chat port.
+ * URL. All feedback goes through the mod chat port. Start and stop run on the
+ * service worker so the game thread never blocks on listener binding or Log4j
+ * reconfiguration.
  */
 final class McpCommands {
 
@@ -21,7 +24,11 @@ final class McpCommands {
     }
 
     /** The collaborators the commands act on. */
-    record Context(McpService mcp, ChatPort chat) {
+    record Context(McpService mcp, ChatPort chat, Executor worker) {
+
+        Context(McpService mcp, ChatPort chat) {
+            this(mcp, chat, ServiceWorker::execute);
+        }
     }
 
     /** Builds the {@code mcp} command subtree. */
@@ -39,30 +46,34 @@ final class McpCommands {
                     return Command.SINGLE_SUCCESS;
                 })
                 .then(literal("start").executes(ctx -> {
-                    if (context.mcp().running()) {
-                        feedback(context, "neomacros.cmd.mcp.already_running");
-                        return Command.SINGLE_SUCCESS;
-                    }
-                    feedback(context, "neomacros.cmd.mcp.start");
-                    try {
-                        context.mcp().start();
-                    } catch (BindException e) {
-                        feedback(context, "neomacros.cmd.mcp.bind_failed");
-                        return 0;
-                    } catch (java.io.IOException | RuntimeException e) {
-                        feedback(context, "neomacros.cmd.mcp.start_failed", e.getMessage());
-                        return 0;
-                    }
-                    sendConnectionDetails(context);
+                    context.worker().execute(() -> {
+                        if (context.mcp().running()) {
+                            feedback(context, "neomacros.cmd.mcp.already_running");
+                            return;
+                        }
+                        feedback(context, "neomacros.cmd.mcp.start");
+                        try {
+                            context.mcp().start();
+                        } catch (BindException e) {
+                            feedback(context, "neomacros.cmd.mcp.bind_failed");
+                            return;
+                        } catch (java.io.IOException | RuntimeException e) {
+                            feedback(context, "neomacros.cmd.mcp.start_failed", e.getMessage());
+                            return;
+                        }
+                        sendConnectionDetails(context);
+                    });
                     return Command.SINGLE_SUCCESS;
                 }))
                 .then(literal("stop").executes(ctx -> {
-                    if (!context.mcp().running()) {
-                        feedback(context, "neomacros.cmd.mcp.not_running");
-                        return 0;
-                    }
-                    context.mcp().stop();
-                    feedback(context, "neomacros.cmd.mcp.stopped");
+                    context.worker().execute(() -> {
+                        if (!context.mcp().running()) {
+                            feedback(context, "neomacros.cmd.mcp.not_running");
+                            return;
+                        }
+                        context.mcp().stop();
+                        feedback(context, "neomacros.cmd.mcp.stopped");
+                    });
                     return Command.SINGLE_SUCCESS;
                 }));
     }

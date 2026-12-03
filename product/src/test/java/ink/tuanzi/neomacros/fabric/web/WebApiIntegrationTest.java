@@ -1636,6 +1636,18 @@ class WebApiIntegrationTest {
         assertEquals(413, response.statusCode());
     }
 
+    @Test
+    void stoppingWithoutSseClientsSkipsShutdownDrainSleep() throws Exception {
+        start(DIRECT);
+        long startNanos = System.nanoTime();
+        service.stop();
+        long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+        assertFalse(service.running());
+        assertTrue(elapsedMs < 250,
+                "stopping with zero SSE clients should not wait for the 300ms drain (took "
+                        + elapsedMs + "ms)");
+    }
+
     /** A direct GameRunner: the tests run their backend calls inline. */
     private static final GameRunner DIRECT = new GameRunner() {
         @Override
