@@ -154,6 +154,10 @@ class CommandOffloadTest {
             }
 
             @Override
+            public void restartTask(long taskId) {
+            }
+
+            @Override
             public ink.tuanzi.neomacros.fabric.web.FileContent readFile(String path) {
                 return null;
             }

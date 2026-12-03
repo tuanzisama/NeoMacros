@@ -240,6 +240,22 @@ public final class ApiV1 {
         });
     }
 
+    @NmPost("/api/v1/tasks/{id+}/restart")
+    @NmApi(tag = "tasks", summary = "Restart one task (reloads and starts its macro)")
+    @NmError(status = 404, code = "not_found", desc = "Unknown task id")
+    @NmError(status = 409, code = "conflict",
+            desc = "The task's macro is missing or failed to load")
+    @NmError(status = 504, code = "game_thread_timeout",
+            desc = "The game main thread did not answer within 5 seconds")
+    public TasksResponse restartTask(
+            @NmParam(value = "id", multi = true)
+            @NmDesc("The task id") long id) {
+        return game.call(() -> {
+            backend.restartTask(id);
+            return backend.tasks();
+        });
+    }
+
     @NmGet("/api/v1/macros/{id+}/files")
     @NmApi(tag = "macros", summary = "List one macro folder's files (recursive,"
             + " folder-relative POSIX paths, the manifest first)")
@@ -448,6 +464,13 @@ public final class ApiV1 {
         if (!devices.revoke(id)) {
             throw ApiError.notFound("unknown device: " + id);
         }
+        if (pairing != null) {
+            pairing.revokeToken();
+        }
+        if (sse != null) {
+            sse.disconnectByDevice(id, "device:revoked",
+                    Jsons.stringify(Map.of("deviceId", id, "reason", "revoked")));
+        }
     }
 
     /** Whether the request body is exactly a confirm:true JSON object. */
@@ -642,8 +665,8 @@ public final class ApiV1 {
 
     @NmPost("/api/v1/events/ticket")
     @NmApi(tag = "events", summary = "Exchange a signature for a one-time SSE ticket")
-    public TicketResponse ticket() {
-        return new TicketResponse(sse.issueTicket(),
+    public TicketResponse ticket(ApiContext context) {
+        return new TicketResponse(sse.issueTicket(context.clientId()),
                 (int) (SseHub.TICKET_TTL_MILLIS / 1000));
     }
 
@@ -653,7 +676,8 @@ public final class ApiV1 {
             desc = "Ticket missing, expired, or already used")
     public void events(ApiContext context) throws IOException {
         HttpExchange exchange = context.exchange();
-        if (!sse.consumeTicket(context.queryParam("ticket"))) {
+        SseHub.ClaimedTicket claimed = sse.consumeTicketClaim(context.queryParam("ticket"));
+        if (claimed == null) {
             byte[] payload = Jsons.stringify(ApiErrorBody.of(
                             ApiError.unauthorized("ticket missing, expired, or already used")))
                     .getBytes(StandardCharsets.UTF_8);
@@ -664,7 +688,7 @@ public final class ApiV1 {
         exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
         exchange.getResponseHeaders().set("Cache-Control", "no-cache");
         exchange.sendResponseHeaders(200, 0);
-        sse.open(exchange.getResponseBody(), context.source());
+        sse.open(exchange.getResponseBody(), context.source(), claimed.deviceId());
         context.markHandled();
         // The hub broadcasts from here on; a connection drops itself on the
         // first failed write (client gone) or when the server shuts down.

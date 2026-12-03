@@ -96,6 +96,10 @@ class OpenApiGoldenTest {
             }
 
             @Override
+            public void restartTask(long taskId) {
+            }
+
+            @Override
             public FileContent readFile(String path) {
                 return null;
             }

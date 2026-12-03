@@ -150,7 +150,12 @@ public final class WebService {
         origins.addAll(extraOrigins.get());
         CorsPolicy cors = new CorsPolicy(origins);
         ApiV1 controller = new ApiV1(backend, game, pairing, pairingRequests,
-                cors::allowsOrigin, pairRequestListener, devices, hub, ring,
+                cors::allowsOrigin, request -> {
+                    Consumer<PairingRequests.Request> listener = pairRequestListener;
+                    if (listener != null) {
+                        listener.accept(request);
+                    }
+                }, devices, hub, ring,
                 consoleRing, netRing, memoryRing);
         var marketplaceController = new ink.tuanzi.neomacros.fabric.web.v1.MarketplaceApiV1(marketplace);
         // The OpenAPI contract is built lazily on first /api-docs request over
@@ -342,9 +347,22 @@ public final class WebService {
         return devices.all();
     }
 
-    /** Revokes one device; returns false for an unknown id. */
+    /**
+     * Revokes one device, invalidates any active pairing token, notifies its
+     * live SSE sessions with {@code device:revoked}, and closes them; returns
+     * false when unknown.
+     */
     public boolean revokeDevice(String id) {
-        return devices.revoke(id);
+        boolean removed = devices.revoke(id);
+        if (removed) {
+            pairing.revokeToken();
+            SseHub current = sse;
+            if (current != null) {
+                current.disconnectByDevice(id, "device:revoked",
+                        Jsons.stringify(java.util.Map.of("deviceId", id, "reason", "revoked")));
+            }
+        }
+        return removed;
     }
 
     /** Saves the device table (game quit flush for the last-seen updates). */

@@ -123,6 +123,23 @@ class SupportTest {
     }
 
     @Test
+    void revokedPairingTokenIsClearedAndPersisted() {
+        AtomicLong now = new AtomicLong(0);
+        Path file = temp.resolve("web-pairing.json");
+        PairingService pairing = new PairingService(file, now::get, () -> 60_000, m -> { });
+        String token = pairing.newToken();
+        pairing.setTrustLoopback(true);
+        assertTrue(pairing.validate(token));
+
+        pairing.revokeToken();
+        assertFalse(pairing.validate(token));
+
+        PairingService reloaded = new PairingService(file, now::get, () -> 60_000, m -> { });
+        assertFalse(reloaded.validate(token), "revocation persists across restarts");
+        assertTrue(reloaded.trustLoopback(), "revoking token leaves unrelated trust flag intact");
+    }
+
+    @Test
     void ttlSupplierAppliesAtMintTime() {
         AtomicLong now = new AtomicLong(0);
         AtomicLong ttl = new AtomicLong(180_000);
@@ -271,6 +288,58 @@ class SupportTest {
         String ephemeral = hub.issueTicket();
         now.set(SseHub.TICKET_TTL_MILLIS + 1);
         assertFalse(hub.consumeTicket(ephemeral));
+    }
+
+    @Test
+    void sseTracksDeviceAssociationAndDisconnectsByDevice() throws Exception {
+        SseHub hub = new SseHub(System::currentTimeMillis);
+        String ticketA = hub.issueTicket("dev_aaaa");
+        String ticketB = hub.issueTicket("dev_bbbb");
+        SseHub.ClaimedTicket claimA = hub.consumeTicketClaim(ticketA);
+        SseHub.ClaimedTicket claimB = hub.consumeTicketClaim(ticketB);
+        org.junit.jupiter.api.Assertions.assertNotNull(claimA);
+        org.junit.jupiter.api.Assertions.assertNotNull(claimB);
+        assertEquals("dev_aaaa", claimA.deviceId());
+        assertEquals("dev_bbbb", claimB.deviceId());
+
+        hub.open(new ByteArrayOutputStream(), "127.0.0.1", claimA.deviceId());
+        hub.open(new ByteArrayOutputStream(), "127.0.0.1", claimA.deviceId());
+        hub.open(new ByteArrayOutputStream(), "127.0.0.1", claimB.deviceId());
+        assertEquals(3, hub.sessions().size());
+
+        assertEquals(2, hub.disconnectByDevice("dev_aaaa"));
+        assertEquals(1, hub.sessions().size());
+        assertEquals("dev_bbbb", hub.sessions().get(0).deviceId());
+        assertEquals(0, hub.disconnectByDevice("dev_unknown"));
+    }
+
+    @Test
+    void sseDisconnectByDeviceEmitsFinalEventAndInvalidatesPendingTickets() throws Exception {
+        SseHub hub = new SseHub(System::currentTimeMillis);
+        var outA1 = new ByteArrayOutputStream();
+        var outA2 = new ByteArrayOutputStream();
+        var outB = new ByteArrayOutputStream();
+        hub.open(outA1, "127.0.0.1", "dev_aaaa");
+        hub.open(outA2, "127.0.0.1", "dev_aaaa");
+        hub.open(outB, "127.0.0.1", "dev_bbbb");
+
+        String pendingTicketA = hub.issueTicket("dev_aaaa");
+        String pendingTicketB = hub.issueTicket("dev_bbbb");
+
+        int closed = hub.disconnectByDevice("dev_aaaa", "device:revoked",
+                "{\"deviceId\":\"dev_aaaa\",\"reason\":\"revoked\"}");
+        assertEquals(2, closed);
+        assertEquals(1, hub.sessions().size());
+        assertEquals("dev_bbbb", hub.sessions().get(0).deviceId());
+
+        String expectedFrame = "event: device:revoked\ndata: {\"deviceId\":\"dev_aaaa\",\"reason\":\"revoked\"}\n\n";
+        assertTrue(outA1.toString(StandardCharsets.UTF_8).contains(expectedFrame));
+        assertTrue(outA2.toString(StandardCharsets.UTF_8).contains(expectedFrame));
+        assertFalse(outB.toString(StandardCharsets.UTF_8).contains("device:revoked"));
+
+        // Unconsumed tickets for the revoked device are dropped while other devices keep theirs.
+        assertEquals(null, hub.consumeTicketClaim(pendingTicketA));
+        assertEquals("dev_bbbb", hub.consumeTicketClaim(pendingTicketB).deviceId());
     }
 
     @Test

@@ -78,6 +78,20 @@ public final class PairingService {
     public synchronized void consume(String candidate) {
         if (validate(candidate)) {
             token = null;
+            tokenExpiresAt = 0;
+            save();
+        }
+    }
+
+    /**
+     * Revokes any currently active pairing token immediately and persists the
+     * cleared state so a previously issued deep-link token cannot be reused to
+     * silently re-pair after a device is revoked.
+     */
+    public synchronized void revokeToken() {
+        if (token != null || tokenExpiresAt != 0) {
+            token = null;
+            tokenExpiresAt = 0;
             save();
         }
     }

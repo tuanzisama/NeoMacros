@@ -46,7 +46,15 @@ public final class SseHub {
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    private final Map<String, Long> tickets = new ConcurrentHashMap<>();
+    /** One outstanding ticket awaiting its SSE stream open. */
+    private record TicketRecord(long expiresAt, String deviceId) {
+    }
+
+    /** Claimed ticket payload returned by {@link #consumeTicketClaim(String)}. */
+    public record ClaimedTicket(String deviceId) {
+    }
+
+    private final Map<String, TicketRecord> tickets = new ConcurrentHashMap<>();
     private final List<SseConnection> connections = new CopyOnWriteArrayList<>();
     private final LongSupplier nowMillis;
     private final java.util.concurrent.atomic.AtomicLong segmentIds =
@@ -59,15 +67,20 @@ public final class SseHub {
 
     /** Issues a single-use ticket (base64url, 24 bytes of entropy). */
     public synchronized String issueTicket() {
+        return issueTicket(null);
+    }
+
+    /** Issues a single-use ticket associated with the authenticated device id (may be null). */
+    public synchronized String issueTicket(String deviceId) {
         long now = nowMillis.getAsLong();
-        tickets.values().removeIf(expiresAt -> now >= expiresAt);
+        tickets.values().removeIf(entry -> now >= entry.expiresAt());
         while (tickets.size() >= MAX_TICKETS) {
             tickets.remove(tickets.keySet().iterator().next());
         }
         byte[] raw = new byte[24];
         RANDOM.nextBytes(raw);
         String ticket = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
-        tickets.put(ticket, now + TICKET_TTL_MILLIS);
+        tickets.put(ticket, new TicketRecord(now + TICKET_TTL_MILLIS, deviceId));
         return ticket;
     }
 
@@ -77,47 +90,109 @@ public final class SseHub {
      * path can still answer with a normal JSON body.
      */
     public boolean consumeTicket(String ticket) {
+        return consumeTicketClaim(ticket) != null;
+    }
+
+    /**
+     * Consumes a ticket and returns its claimed device association, or
+     * {@code null} when missing, expired, or already used.
+     */
+    public ClaimedTicket consumeTicketClaim(String ticket) {
         if (ticket == null) {
-            return false;
+            return null;
         }
-        Long expiresAt = tickets.remove(ticket);
-        return expiresAt != null && nowMillis.getAsLong() < expiresAt;
+        TicketRecord record = tickets.remove(ticket);
+        if (record == null || nowMillis.getAsLong() >= record.expiresAt()) {
+            return null;
+        }
+        return new ClaimedTicket(record.deviceId());
     }
 
     /** Opens the exchange output as a live event stream (ticket already consumed). */
     public SseConnection open(java.io.OutputStream out, String remote) throws java.io.IOException {
+        return open(out, remote, null);
+    }
+
+    /** Opens the exchange output as a live event stream bound to the paired device id (may be null). */
+    public SseConnection open(java.io.OutputStream out, String remote, String deviceId)
+            throws java.io.IOException {
         byte[] raw = new byte[2];
         RANDOM.nextBytes(raw);
         SseConnection connection = new SseConnection(
-                "ses_" + java.util.HexFormat.of().formatHex(raw), remote,
+                "ses_" + java.util.HexFormat.of().formatHex(raw), remote, deviceId,
                 nowMillis.getAsLong(), out);
         connections.add(connection);
         return connection;
     }
 
-    /** One live session as the command surface lists it. */
-    public record SessionInfo(String id, String remote, long connectedAtMillis) {
+    /** One live session as the command and UI surfaces list it. */
+    public record SessionInfo(String id, String remote, long connectedAtMillis, String deviceId) {
+
+        public SessionInfo(String id, String remote, long connectedAtMillis) {
+            this(id, remote, connectedAtMillis, null);
+        }
     }
 
     /** The live sessions, oldest first. */
     public List<SessionInfo> sessions() {
         List<SessionInfo> out = new java.util.ArrayList<>();
         for (SseConnection connection : connections) {
-            out.add(new SessionInfo(connection.id, connection.remote, connection.connectedAt));
+            out.add(new SessionInfo(connection.id, connection.remote,
+                    connection.connectedAt, connection.deviceId));
         }
         return out;
     }
 
     /** Closes the session with the given id; false when unknown. */
-    public boolean disconnect(String id) {
+    public synchronized boolean disconnect(String id) {
         for (SseConnection connection : connections) {
             if (connection.id.equals(id)) {
-                connection.close();
                 connections.remove(connection);
+                connection.close();
                 return true;
             }
         }
         return false;
+    }
+
+    /** Closes every live session belonging to {@code deviceId}; returns how many closed. */
+    public int disconnectByDevice(String deviceId) {
+        return disconnectByDevice(deviceId, null, null);
+    }
+
+    /**
+     * Invalidates unconsumed tickets and closes every live session belonging
+     * to {@code deviceId}; returns how many live sessions were closed. When
+     * {@code event} is non-blank, writes that final SSE frame to each matched
+     * connection before closing its stream so the editor observes the explicit
+     * disconnect reason (such as {@code device:revoked}) instead of treating
+     * EOF as a transient network drop.
+     */
+    public synchronized int disconnectByDevice(String deviceId, String event, String jsonData) {
+        if (deviceId == null || deviceId.isBlank()) {
+            return 0;
+        }
+        tickets.values().removeIf(entry -> deviceId.equals(entry.deviceId()));
+        String finalFrame = event != null && !event.isBlank()
+                ? "event: " + event + "\ndata: " + (jsonData == null ? "" : jsonData) + "\n\n"
+                : null;
+        List<SseConnection> matched = new java.util.ArrayList<>();
+        for (SseConnection connection : connections) {
+            if (deviceId.equals(connection.deviceId)) {
+                matched.add(connection);
+            }
+        }
+        if (matched.isEmpty()) {
+            return 0;
+        }
+        connections.removeAll(matched);
+        for (SseConnection connection : matched) {
+            if (finalFrame != null) {
+                connection.send(finalFrame);
+            }
+            connection.close();
+        }
+        return matched.size();
     }
 
     /**
@@ -227,7 +302,7 @@ public final class SseHub {
     }
 
     /** Closes every connection (service shutdown after the goodbye event). */
-    public void closeAll() {
+    public synchronized void closeAll() {
         for (SseConnection connection : connections) {
             connection.close();
         }
@@ -239,15 +314,17 @@ public final class SseHub {
 
         private final String id;
         private final String remote;
+        private final String deviceId;
         private final long connectedAt;
         private final OutputStream out;
         private volatile boolean closed;
 
         /** A connection bound to an exchange output stream. */
-        private SseConnection(String id, String remote, long connectedAt,
+        private SseConnection(String id, String remote, String deviceId, long connectedAt,
                               OutputStream out) throws IOException {
             this.id = id;
             this.remote = remote;
+            this.deviceId = deviceId;
             this.connectedAt = connectedAt;
             this.out = out;
             out.write("retry: 3000\n\n".getBytes(StandardCharsets.UTF_8));
@@ -255,7 +332,7 @@ public final class SseHub {
         }
 
         /** Writes one frame; false when the connection is dead. */
-        public boolean send(String frame) {
+        public synchronized boolean send(String frame) {
             if (closed) {
                 return false;
             }
@@ -270,7 +347,7 @@ public final class SseHub {
         }
 
         /** Closes the underlying stream (ends the exchange). */
-        public void close() {
+        public synchronized void close() {
             if (!closed) {
                 closed = true;
                 try {

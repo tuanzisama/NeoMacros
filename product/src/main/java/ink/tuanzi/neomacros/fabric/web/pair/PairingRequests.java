@@ -82,6 +82,7 @@ public final class PairingRequests {
                 out.add(entry.request);
             }
         }
+        out.sort(java.util.Comparator.comparingLong(Request::expiresAtMillis));
         return out;
     }
 

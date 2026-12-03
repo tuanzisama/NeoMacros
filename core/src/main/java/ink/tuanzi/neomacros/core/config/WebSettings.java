@@ -54,4 +54,8 @@ public final class WebSettings {
     /** Memory sampling interval in milliseconds (JVM heap + per-script thread counters). */
     @Option(description = "Memory sampling interval in milliseconds", min = 250, max = 60_000)
     public int memorySampleIntervalMs = 1000;
+
+    /** Whether to display the quick-access panel button on the title and pause screens. */
+    @Option(description = "Show the NeoMacros panel button on the title and pause screens")
+    public boolean showMenuButton = true;
 }

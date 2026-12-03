@@ -48,6 +48,15 @@ public interface PanelBackend {
     void stopTask(long taskId);
 
     /**
+     * Restarts one task by id: unloads and reloads the owning macro, then
+     * brings it back up. A running task restarts in place (a fresh task id
+     * replaces it); a history (stopped) task is brought back by its macro,
+     * keeping the old entry in history. Must be called on the game main
+     * thread; unknown ids are a 404, macros that cannot come back up a 409.
+     */
+    void restartTask(long taskId);
+
+    /**
      * Reads one file under the macros root. Pure file IO (no game state),
      * safe on any thread; rejects paths that escape the root with 403 and
      * missing files with 404.

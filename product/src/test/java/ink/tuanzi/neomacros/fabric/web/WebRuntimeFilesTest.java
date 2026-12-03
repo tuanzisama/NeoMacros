@@ -630,6 +630,89 @@ class WebRuntimeFilesTest {
                 java.util.List.of("index.js")));
     }
 
+    @Test
+    void restartTaskValidatesMissingTaskAndDeletedMacro() {
+        var taskRegistry = new ink.tuanzi.neomacros.core.task.TaskRegistry();
+        WebRuntime backend = new WebRuntime(
+                modules, options, config, root, null, events, "0.0.0-test", "26.3", taskRegistry);
+
+        ApiError missingTask = assertThrows(ApiError.class, () -> backend.restartTask(999L));
+        assertEquals(404, missingTask.status());
+
+        var orphan = taskRegistry.start("deleted-macro",
+                ink.tuanzi.neomacros.core.module.manifest.ScriptCategory.SERVICES, "manual");
+        ApiError missingMacro = assertThrows(ApiError.class,
+                () -> backend.restartTask(orphan.taskId()));
+        assertEquals(409, missingMacro.status());
+    }
+
+    @Test
+    void restartTaskReloadsActiveAndRelaunchesHistoryMacro() throws Exception {
+        writeMacro(root, "services", "heartbeat");
+        Files.writeString(root.resolve("services/tester.heartbeat/index.js"),
+                "export function startup() {}\n");
+        var adapter = new ink.tuanzi.neomacros.e2e.harness.StubAdapter();
+        var catalog = new ink.tuanzi.neomacros.core.event.EventCatalog();
+        var pool = new ink.tuanzi.neomacros.core.thread.ScriptThreadPool(2);
+        var bus = new ink.tuanzi.neomacros.core.event.EventBus(catalog, Runnable::run);
+        var engine = new ink.tuanzi.neomacros.engine.GraalJsEngine();
+        var runtime = new ink.tuanzi.neomacros.core.runtime.ScriptRuntime(
+                engine, adapter, catalog, bus, pool, 500);
+        var taskRegistry = new ink.tuanzi.neomacros.core.task.TaskRegistry();
+        var liveModules = new ModuleManager(runtime, new BindingRegistry("26.3"),
+                PermissionView.ALLOW_ALL, root, message -> { });
+        liveModules.withTaskRegistry(taskRegistry);
+        WebRuntime backend = new WebRuntime(
+                liveModules, options, config, root, runtime.mainThread(),
+                events, "0.0.0-test", "26.3", taskRegistry);
+        liveModules.onLoad(backend::moduleLoaded);
+        liveModules.onUnload(backend::moduleUnloaded);
+        liveModules.onLoadError(backend::moduleLoadError);
+
+        try {
+            var loaded = liveModules.loadByName("heartbeat").orElseThrow();
+            long firstId = loaded.taskId();
+            // Services fire startup() once on load (triggers=1); add a second trigger to verify reset.
+            taskRegistry.countTrigger(firstId);
+            assertEquals(2, taskRegistry.task(firstId).orElseThrow().triggerCount());
+
+            // Restarting an active task moves the old id into history and starts a fresh task.
+            backend.restartTask(firstId);
+            var afterActiveRestart = backend.tasks();
+            assertEquals(1, afterActiveRestart.active().size());
+            assertEquals(1, afterActiveRestart.history().size());
+            assertEquals(firstId, afterActiveRestart.history().get(0).id());
+            assertEquals(2, afterActiveRestart.history().get(0).triggers());
+            long secondId = afterActiveRestart.active().get(0).id();
+            assertTrue(secondId > firstId);
+            assertEquals(1, afterActiveRestart.active().get(0).triggers());
+
+            // Stopping and restarting the history task relaunches the macro with a new id.
+            backend.stopTask(secondId);
+            assertEquals(0, backend.tasks().active().size());
+            assertEquals(2, backend.tasks().history().size());
+
+            backend.restartTask(secondId);
+            var afterHistoryRestart = backend.tasks();
+            assertEquals(1, afterHistoryRestart.active().size());
+            assertEquals(2, afterHistoryRestart.history().size());
+            long thirdId = afterHistoryRestart.active().get(0).id();
+            assertTrue(thirdId > secondId);
+            assertEquals("heartbeat", afterHistoryRestart.active().get(0).macro());
+
+            // A broken script surfaces a 409 conflict instead of silently claiming success.
+            Files.writeString(root.resolve("services/tester.heartbeat/index.js"),
+                    "export function startup( {\n");
+            ApiError broken = assertThrows(ApiError.class, () -> backend.restartTask(thirdId));
+            assertEquals(409, broken.status());
+            assertEquals(0, backend.tasks().active().size());
+        } finally {
+            liveModules.close();
+            runtime.close();
+            pool.close();
+        }
+    }
+
     private static void assertNullError(FileWriteResult result) {
         assertNotNull(result);
         assertFalse(result.conflict());

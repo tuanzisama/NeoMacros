@@ -114,6 +114,19 @@ class WebApiIntegrationTest {
         }
 
         @Override
+        public void restartTask(long taskId) {
+            if (failure != null) {
+                throw failure;
+            }
+            var task = tasks.task(taskId)
+                    .orElseThrow(() -> ApiError.notFound("unknown task: " + taskId));
+            if (task.status() == ink.tuanzi.neomacros.core.task.ScriptTask.Status.RUNNING) {
+                tasks.stop(taskId);
+            }
+            tasks.start(task.macro(), task.category(), "reload");
+        }
+
+        @Override
         public Meta meta() {
             return new Meta(List.of(1), "0.1.0-test", "26.3", "dev");
         }
@@ -943,6 +956,35 @@ class WebApiIntegrationTest {
         assertEquals(404, signed("POST", "/api/v1/tasks/9999/stop", new byte[0]).statusCode());
         assertEquals(409, signed("POST", "/api/v1/tasks/" + running.taskId() + "/stop",
                 new byte[0]).statusCode());
+
+        // Restarting a history (stopped) task launches a fresh active task while keeping history.
+        HttpResponse<String> relaunch = signed("POST",
+                "/api/v1/tasks/" + running.taskId() + "/restart", new byte[0]);
+        assertEquals(200, relaunch.statusCode());
+        JsonObject relaunchedBody = JsonParser.parseString(relaunch.body()).getAsJsonObject();
+        assertEquals(1, relaunchedBody.getAsJsonArray("active").size());
+        assertEquals(2, relaunchedBody.getAsJsonArray("history").size());
+        JsonObject fresh = relaunchedBody.getAsJsonArray("active").get(0).getAsJsonObject();
+        long freshId = fresh.get("id").getAsLong();
+        assertTrue(freshId > running.taskId());
+        assertEquals("uptime", fresh.get("macro").getAsString());
+        assertEquals("running", fresh.get("status").getAsString());
+        assertEquals(0, fresh.get("triggers").getAsInt());
+
+        // Restarting an active task stops the old id into history and replaces it with a new id.
+        tasks.countTrigger(freshId);
+        HttpResponse<String> restarted = signed("POST",
+                "/api/v1/tasks/" + freshId + "/restart", new byte[0]);
+        assertEquals(200, restarted.statusCode());
+        JsonObject restartedBody = JsonParser.parseString(restarted.body()).getAsJsonObject();
+        assertEquals(1, restartedBody.getAsJsonArray("active").size());
+        assertEquals(3, restartedBody.getAsJsonArray("history").size());
+        JsonObject replaced = restartedBody.getAsJsonArray("active").get(0).getAsJsonObject();
+        assertTrue(replaced.get("id").getAsLong() > freshId);
+        assertEquals(0, replaced.get("triggers").getAsInt());
+
+        // Restarting an unknown id yields 404.
+        assertEquals(404, signed("POST", "/api/v1/tasks/9999/restart", new byte[0]).statusCode());
     }
 
     @Test
@@ -966,6 +1008,12 @@ class WebApiIntegrationTest {
         assertTrue(frame.contains("event: task:state"), frame);
         assertTrue(frame.contains("\"macro\":\"auto-welcome\""), frame);
         assertTrue(frame.contains("\"status\":\"running\""), frame);
+
+        // Live SSE session tracks the paired device id and drops on revokeDevice.
+        assertEquals(1, service.sessions().size());
+        assertEquals(device.id, service.sessions().get(0).deviceId());
+        assertTrue(service.revokeDevice(device.id));
+        assertEquals(0, service.sessions().size());
         input.close();
     }
 
@@ -1533,6 +1581,119 @@ class WebApiIntegrationTest {
         assertEquals(401, signed("DELETE", "/api/v1/devices/" + device.id,
                 new byte[0]).statusCode());
         assertEquals(401, signed("GET", "/api/v1/state", new byte[0]).statusCode());
+    }
+
+    @Test
+    void revokingDeviceViaServicePushesDeviceRevokedEventAndClosesSse() throws Exception {
+        start(DIRECT);
+        String activePairToken = service.newPairingToken();
+        HttpResponse<String> ticketRes = signed("POST", "/api/v1/events/ticket", new byte[0]);
+        assertEquals(200, ticketRes.statusCode());
+        String ticket = JsonParser.parseString(ticketRes.body()).getAsJsonObject()
+                .get("ticket").getAsString();
+
+        // Mint a second unconsumed ticket to verify revocation invalidates pending tickets too.
+        HttpResponse<String> unusedTicketRes = signed("POST", "/api/v1/events/ticket", new byte[0]);
+        assertEquals(200, unusedTicketRes.statusCode());
+        String unusedTicket = JsonParser.parseString(unusedTicketRes.body()).getAsJsonObject()
+                .get("ticket").getAsString();
+
+        HttpRequest sseReq = HttpRequest.newBuilder(URI.create(baseUrl()
+                        + "/api/v1/events?ticket=" + ticket))
+                .timeout(Duration.ofSeconds(10))
+                .GET().build();
+        HttpResponse<InputStream> stream = client.send(sseReq,
+                HttpResponse.BodyHandlers.ofInputStream());
+        assertEquals(200, stream.statusCode());
+        try (InputStream input = stream.body()) {
+            readUntil(input, "\n\n");
+            assertEquals(1, service.sessions().size());
+
+            CompletableFuture<Boolean> revokeFuture = CompletableFuture.supplyAsync(
+                    () -> service.revokeDevice(device.id));
+            String frame = awaitEventFrame(input, "device:revoked");
+            assertTrue(revokeFuture.get(5, TimeUnit.SECONDS));
+            assertTrue(frame.contains("event: device:revoked"), frame);
+            assertTrue(frame.contains("\"deviceId\":\"" + device.id + "\""), frame);
+            assertTrue(frame.contains("\"reason\":\"revoked\""), frame);
+            // Stream closes cleanly after delivering the revocation frame.
+            assertEquals(-1, input.read());
+        }
+        assertTrue(service.sessions().isEmpty());
+
+        // The active pairToken issued prior to revocation must be invalidated too.
+        TestKeys.Device rePairAttempt = TestKeys.ed25519("re-pair");
+        byte[] pairBody = Jsons.stringify(Map.of(
+                "token", activePairToken,
+                "label", "revoked browser",
+                "algo", rePairAttempt.algo,
+                "pubJwk", rePairAttempt.pubJwk)).getBytes(StandardCharsets.UTF_8);
+        assertEquals(400, send("POST", "/api/v1/pair", pairBody, null).statusCode());
+
+        // The unconsumed ticket cannot open a fresh SSE stream after revocation.
+        HttpResponse<String> rejectedStream = send("GET", "/api/v1/events?ticket=" + unusedTicket,
+                new byte[0], null);
+        assertEquals(401, rejectedStream.statusCode());
+        assertEquals(401, signed("POST", "/api/v1/events/ticket", new byte[0]).statusCode());
+    }
+
+    @Test
+    void revokingDeviceViaHttpApiAlsoPushesDeviceRevokedEventAndClosesSse() throws Exception {
+        start(DIRECT);
+        String activePairToken = service.newPairingToken();
+        HttpResponse<String> ticketRes = signed("POST", "/api/v1/events/ticket", new byte[0]);
+        assertEquals(200, ticketRes.statusCode());
+        String ticket = JsonParser.parseString(ticketRes.body()).getAsJsonObject()
+                .get("ticket").getAsString();
+
+        HttpRequest sseReq = HttpRequest.newBuilder(URI.create(baseUrl()
+                        + "/api/v1/events?ticket=" + ticket))
+                .timeout(Duration.ofSeconds(10))
+                .GET().build();
+        HttpResponse<InputStream> stream = client.send(sseReq,
+                HttpResponse.BodyHandlers.ofInputStream());
+        assertEquals(200, stream.statusCode());
+        try (InputStream input = stream.body()) {
+            readUntil(input, "\n\n");
+            CompletableFuture<Integer> deleteFuture = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return signed("DELETE", "/api/v1/devices/" + device.id, new byte[0]).statusCode();
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            String frame = awaitEventFrame(input, "device:revoked");
+            assertEquals(204, deleteFuture.get(5, TimeUnit.SECONDS));
+            assertTrue(frame.contains("\"deviceId\":\"" + device.id + "\""), frame);
+            assertEquals(-1, input.read());
+        }
+        assertTrue(service.sessions().isEmpty());
+
+        TestKeys.Device rePairAttempt = TestKeys.ed25519("re-pair-http");
+        byte[] pairBody = Jsons.stringify(Map.of(
+                "token", activePairToken,
+                "label", "revoked browser",
+                "algo", rePairAttempt.algo,
+                "pubJwk", rePairAttempt.pubJwk)).getBytes(StandardCharsets.UTF_8);
+        assertEquals(400, send("POST", "/api/v1/pair", pairBody, null).statusCode());
+    }
+
+    @Test
+    void pairRequestListenerRegisteredAfterStartStillReceivesRequests() throws Exception {
+        start(DIRECT);
+        List<ink.tuanzi.neomacros.fabric.web.pair.PairingRequests.Request> received =
+                new java.util.concurrent.CopyOnWriteArrayList<>();
+        service.onPairRequest(received::add);
+
+        TestKeys.Device browser = TestKeys.ed25519("late-listener");
+        byte[] body = Jsons.stringify(Map.of(
+                "label", "Chrome on Windows",
+                "algo", browser.algo,
+                "pubJwk", browser.pubJwk)).getBytes(StandardCharsets.UTF_8);
+        HttpResponse<String> response = sendPairRequest(body, "http://localhost:5173");
+        assertEquals(200, response.statusCode());
+        assertEquals(1, received.size());
+        assertEquals("Chrome on Windows", received.get(0).label());
     }
 
     // ---- api-docs ----------------------------------------------------------

@@ -29,6 +29,7 @@ public final class ApiContext {
     private final String rawQuery;
     private final byte[] body;
     final Map<String, String> pathParams = new LinkedHashMap<>();
+    private String clientId;
     private boolean handled;
 
     /** Creates the context; the body must already be read. */
@@ -130,6 +131,16 @@ public final class ApiContext {
         } catch (IllegalArgumentException e) {
             throw ApiError.invalidRequest(e.getMessage());
         }
+    }
+
+    /** The authenticated NM1 device id for this request, or null when unauthenticated. */
+    public String clientId() {
+        return clientId;
+    }
+
+    /** Records the authenticated NM1 device id for downstream handlers. */
+    public void clientId(String clientId) {
+        this.clientId = clientId;
     }
 
     /** Marks the response as already written (streaming handlers). */

@@ -168,7 +168,7 @@ public final class FabricLifecyclePort implements LifecyclePort {
     }
 
     /** The current screen accessor moved onto Gui in 26.2 (same guard as the key hook). */
-    static net.minecraft.client.gui.screens.Screen currentScreen() {
+    public static net.minecraft.client.gui.screens.Screen currentScreen() {
         //? if >=26.2 {
         return Minecraft.getInstance().gui.screen();
         //?} else {

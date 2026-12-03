@@ -198,9 +198,10 @@ public final class WebServer {
             //    authenticates by ticket inside its handler).
             boolean ticketAuth = rawPath.equals("/api/v1/events");
             if (!AuthFilter.exempt(method, rawPath) && !ticketAuth) {
-                auth.authenticate(method, rawPath,
+                String clientId = auth.authenticate(method, rawPath,
                         rawQuery == null ? "" : rawQuery, body,
                         exchange.getRequestHeaders().getFirst("Authorization"));
+                context.clientId(clientId);
             }
             // 5. Route.
             router.dispatch(context);

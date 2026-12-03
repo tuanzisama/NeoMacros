@@ -631,10 +631,10 @@ public final class NeoMacrosFabric implements ClientModInitializer {
                 () -> options.web.listen, () -> options.web.port,
                 () -> options.web.panelUrl, () -> options.web.allowedOrigins, panelEvents,
                 webRuntime.memoryCenter(), marketplaceService);
-        // Tokenless pairing prompts: each new request renders one chat line
-        // with clickable approve/trust/deny commands (the trust-prompt idiom).
-        webService.onPairRequest(request ->
-                sendPairRequestCard(request));
+        // Tokenless pairing prompts: refresh the open panel dialog or show a
+        // native approval dialog (works on title/pause screens too), and mirror
+        // a clickable chat card while in-world as an additional fallback.
+        webService.onPairRequest(NeoMacrosFabric::presentPairRequest);
         webRuntime.serverInfo(() -> new ink.tuanzi.neomacros.fabric.web.v1.ServerInfo(
                 webService.port(), webService.status().uptimeMs(), options.web.listen));
         // Update checker: compares the running build's channel against the
@@ -768,6 +768,7 @@ public final class NeoMacrosFabric implements ClientModInitializer {
         });
         registerCommands(errorPresenter, updateChecker, adapter.chat(),
                 permissionRequests);
+        PanelMenuButton.register();
         preRegisterScriptBindings();
         // Raw keyboard source: the cancellable path fans the edge out to the
         // key:press event (sync subscribers may cancel, which also swallows
@@ -1420,30 +1421,40 @@ public final class NeoMacrosFabric implements ClientModInitializer {
 
     /** The web commands' collaborators over the live runtime. */
     private static WebCommands.Context webContext() {
-        WebCommands.LinkBuilder links = () -> {
-            if (!webService.running()) {
-                throw new IllegalStateException("the web service is not running");
-            }
-            String panel = options.web.panelUrl == null || options.web.panelUrl.isBlank()
-                    ? "https://neomacro-editor.tuanzi.ink" : options.web.panelUrl.strip();
-            while (panel.endsWith("/")) {
-                panel = panel.substring(0, panel.length() - 1);
-            }
-            int hash = panel.indexOf('#');
-            if (hash >= 0) {
-                panel = panel.substring(0, hash);
-            }
-            // Query-parameter deep link: the panel reads search params and
-            // clears them with history.replaceState. The long-lived one-time
-            // token plus the loopback/Origin gates are the security boundary.
-            return new StringBuilder(panel)
-                    .append("/?host=").append(deepLinkHost()).append(':')
-                    .append(webService.port())
-                    .append("&view=editor&pair=")
-                    .append(webService.newPairingToken())
-                    .toString();
-        };
-        return new WebCommands.Context(webService, links, adapter.chat());
+        return new WebCommands.Context(webService, NeoMacrosFabric::buildEditorLink, adapter.chat());
+    }
+
+    /**
+     * Builds the editor deep link with a fresh one-time pairing token.
+     * Callers must ensure {@link #webService()} is running first.
+     */
+    static String buildEditorLink() {
+        if (webService == null || !webService.running()) {
+            throw new IllegalStateException("the web service is not running");
+        }
+        String panel = options.web.panelUrl == null || options.web.panelUrl.isBlank()
+                ? "https://neomacro-editor.tuanzi.ink" : options.web.panelUrl.strip();
+        while (panel.endsWith("/")) {
+            panel = panel.substring(0, panel.length() - 1);
+        }
+        int hash = panel.indexOf('#');
+        if (hash >= 0) {
+            panel = panel.substring(0, hash);
+        }
+        // Query-parameter deep link: the panel reads search params and
+        // clears them with history.replaceState. The long-lived one-time
+        // token plus the loopback/Origin gates are the security boundary.
+        return new StringBuilder(panel)
+                .append("/?host=").append(deepLinkHost()).append(':')
+                .append(webService.port())
+                .append("&view=editor&pair=")
+                .append(webService.newPairingToken())
+                .toString();
+    }
+
+    /** The live web panel service instance, or {@code null} before bootstrap. */
+    static ink.tuanzi.neomacros.fabric.web.WebService webService() {
+        return webService;
     }
 
     /** The mcp commands' collaborators over the live runtime. */
@@ -1457,7 +1468,7 @@ public final class NeoMacrosFabric implements ClientModInitializer {
      * and a wildcard bind falls back to loopback — always reachable when
      * the game is local.
      */
-    private static String deepLinkHost() {
+    static String deepLinkHost() {
         String listen = options.web.listen == null ? "" : options.web.listen.strip();
         return switch (listen) {
             case "::1" -> "[::1]";
@@ -1506,6 +1517,21 @@ public final class NeoMacrosFabric implements ClientModInitializer {
             adapter.chat().logClickable(
                     Msg.line(Msg.dim(UiText.tr("neomacros.chat.update.ignore"))),
                     "/neomacros update ignore");
+        });
+    }
+
+    /**
+     * Surfaces an incoming tokenless pairing request on the client thread:
+     * updates the open panel dialog or shows the native approval dialog, and
+     * mirrors the clickable chat card when the player is in a world.
+     */
+    private static void presentPairRequest(
+            ink.tuanzi.neomacros.fabric.web.pair.PairingRequests.Request request) {
+        Minecraft.getInstance().execute(() -> {
+            PairRequestDialog.presentOnMain(request);
+            if (adapter.lifecycle().inWorld().get()) {
+                sendPairRequestCard(request);
+            }
         });
     }
 

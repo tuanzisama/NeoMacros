@@ -319,6 +319,11 @@ class McpServerTest {
         }
 
         @Override
+        public void restartTask(long taskId) {
+            throw ApiError.notFound("unknown task: " + taskId);
+        }
+
+        @Override
         public ink.tuanzi.neomacros.fabric.web.FileContent readFile(String path) {
             throw new UnsupportedOperationException();
         }

@@ -124,6 +124,16 @@ public final class NeoMacrosClothConfig {
                             NeoMacrosFabric.configOptions().web.allowedOrigins =
                                     java.util.List.copyOf(value);
                         })
+                        .build())
+                .addEntry(entries.startBooleanToggle(
+                                Component.translatable("neomacros.config.web.show_menu_button"),
+                                NeoMacrosFabric.configOptions().web.showMenuButton)
+                        .setDefaultValue(true)
+                        .setTooltip(Component.translatable(
+                                "neomacros.config.web.show_menu_button_hint"))
+                        .setSaveConsumer(value -> {
+                            NeoMacrosFabric.configOptions().web.showMenuButton = value;
+                        })
                         .build());
 
         builder.getOrCreateCategory(Component.translatable("neomacros.config.category.mcp"))

@@ -324,6 +324,29 @@ public final class WebRuntime implements PanelBackend, GameRunner,
     }
 
     @Override
+    public void restartTask(long taskId) {
+        if (tasks == null) {
+            throw ApiError.notFound("unknown task: " + taskId);
+        }
+        var task = tasks.task(taskId)
+                .orElseThrow(() -> ApiError.notFound("unknown task: " + taskId));
+        String macroName = task.macro();
+        ScriptEntry entry = modules.discover().stream()
+                .filter(e -> e.name().equals(macroName))
+                .findFirst()
+                .orElseThrow(() -> ApiError.conflict(
+                        "cannot restart '" + macroName + "': macro no longer exists"));
+        modules.reload(macroName);
+        broadcastState(entry);
+        if (modules.loaded(macroName).isEmpty()) {
+            LocatedError err = lastErrors.get(macroName);
+            String reason = err != null && err.message() != null && !err.message().isBlank()
+                    ? err.message() : "failed to load";
+            throw ApiError.conflict("cannot restart '" + macroName + "': " + reason);
+        }
+    }
+
+    @Override
     public ink.tuanzi.neomacros.fabric.web.v1.EventsCatalogResponse eventCatalog() {
         var catalog = modules.eventCatalog();
         if (catalog == null) {
