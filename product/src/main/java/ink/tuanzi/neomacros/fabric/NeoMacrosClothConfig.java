@@ -109,7 +109,8 @@ public final class NeoMacrosClothConfig {
                 .addEntry(entries.startStrField(
                                 Component.translatable("neomacros.config.web.panel_url"),
                                 NeoMacrosFabric.configOptions().web.panelUrl)
-                        .setDefaultValue("https://neomacro-editor.tuanzi.ink")
+                        .setDefaultValue(
+                                ink.tuanzi.neomacros.core.config.WebSettings.DEFAULT_PANEL_URL)
                         .setSaveConsumer(value -> {
                             NeoMacrosFabric.configOptions().web.panelUrl = value;
                         })

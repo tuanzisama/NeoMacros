@@ -57,13 +57,14 @@ class CommandOffloadTest {
                 new PairingService(temp.resolve("web-pairing.json"),
                         System::currentTimeMillis, () -> 60_000L, msg -> { }),
                 new PairingRequests(System::currentTimeMillis),
-                () -> "127.0.0.1", () -> 0, () -> "https://neomacro-editor.tuanzi.ink",
+                () -> "127.0.0.1", () -> 0,
+                () -> "https://neomacros-editor.tuanzi.ink",
                 () -> List.of("*"), new PanelEvents(), null);
         StubAdapter adapter = new StubAdapter();
         List<Runnable> queued = new ArrayList<>();
         WebCommands.Context context = new WebCommands.Context(
                 webService,
-                () -> "https://neomacro-editor.tuanzi.ink/?host=127.0.0.1:"
+                () -> "https://neomacros-editor.tuanzi.ink/?host=127.0.0.1:"
                         + webService.port() + "&pair=" + webService.newPairingToken(),
                 adapter.chat(),
                 queued::add);

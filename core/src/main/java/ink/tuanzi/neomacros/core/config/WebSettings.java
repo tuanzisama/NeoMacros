@@ -9,6 +9,9 @@ import java.util.List;
  */
 public final class WebSettings {
 
+    /** The hosted panel site the shipped default points at. */
+    public static final String DEFAULT_PANEL_URL = "https://neomacros-editor.tuanzi.ink";
+
     /** Whether the web service should be running (the last start/stop intent). */
     @Option(description = "Web panel service enabled state")
     public boolean enabled = false;
@@ -34,7 +37,7 @@ public final class WebSettings {
 
     /** Static site the panel is served from; its origin is the default CORS echo. */
     @Option(description = "Panel site origin used for CORS")
-    public String panelUrl = "https://neomacro-editor.tuanzi.ink";
+    public String panelUrl = DEFAULT_PANEL_URL;
 
     /**
      * Extra origins CORS may echo besides the panel site (mirrors, local

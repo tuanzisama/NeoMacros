@@ -120,6 +120,16 @@ public final class NeoMacrosFabric implements ClientModInitializer {
         configManager.register(options);
         configManager.load();
         configManager.createIfMissing();
+        // The hosted panel moved from neomacro-editor to neomacros-editor:
+        // configs still holding the retired default follow the rename so the
+        // CORS echo and deep links keep working without a manual edit. A
+        // customized URL is left untouched.
+        if (options.web.panelUrl != null && options.web.panelUrl.strip()
+                .equals("https://neomacro-editor.tuanzi.ink")) {
+            options.web.panelUrl =
+                    ink.tuanzi.neomacros.core.config.WebSettings.DEFAULT_PANEL_URL;
+            configManager.save();
+        }
         // The packet hub reads packetIgnore off this instance on every fire,
         // so config reloads take effect without re-binding (G-002 §3).
         ink.tuanzi.neomacros.adapter.PacketHub.configure(options);
@@ -1433,7 +1443,8 @@ public final class NeoMacrosFabric implements ClientModInitializer {
             throw new IllegalStateException("the web service is not running");
         }
         String panel = options.web.panelUrl == null || options.web.panelUrl.isBlank()
-                ? "https://neomacro-editor.tuanzi.ink" : options.web.panelUrl.strip();
+                ? ink.tuanzi.neomacros.core.config.WebSettings.DEFAULT_PANEL_URL
+                : options.web.panelUrl.strip();
         while (panel.endsWith("/")) {
             panel = panel.substring(0, panel.length() - 1);
         }

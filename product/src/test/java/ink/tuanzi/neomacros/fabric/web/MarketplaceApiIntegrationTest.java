@@ -127,7 +127,7 @@ class MarketplaceApiIntegrationTest {
                 System::currentTimeMillis, () -> 60_000L, m -> { });
         webService = new WebService(webRuntime, directRunner, devices, pairing,
                 new PairingRequests(System::currentTimeMillis),
-                () -> "127.0.0.1", () -> 0, () -> "https://neomacro-editor.tuanzi.ink",
+                () -> "127.0.0.1", () -> 0, () -> "https://neomacros-editor.tuanzi.ink",
                 () -> List.of("*"), events, null, marketplaceService);
         panelPort = webService.start();
 
