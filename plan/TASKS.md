@@ -180,3 +180,11 @@
 | G-013 | 背包事件 payload 字段（8 签名/5 事件） | W1 | **done**（2026-11-13） | session-g013 | g-013-inventory-event-payload @42c075d 合 main | [报告](reports/G-013.md)；落地 2 字段（inventory:open/update 的 screen=MC 类名）；D 6 成员（getInventory×5 冻结载荷禁活句柄、type=BaseEvent 保留键）已回写 13 §6.2/12 §5.3；mutable 白名单保持仅取消；遗留=@ApiSince 字段级无注解目标待拍板、chest 槽读面依赖 G-019 |
 | G-019 | 容器通用面（29 签名/4 类） | W1 | **done**（2026-11-13） | session-g019 | g-019-container-common @0ab7dbb 合 main | [报告](reports/G-019.md)；B 27/D 0/遗留 2（getCraftableRecipes/getRecipes 需 Recipe 句柄类型，建议 G-020 承接）；两套槽位索引空间（背包序 vs 整屏菜单序）文档化；regionName 覆盖 13 容器家族（javap 1.21.6/26.3 逐家族核对）；新 AbstractContainerScreenAccessor mixin；新 RecipeInventory 句柄类；三任 agent 接力（第二任收尾被风控拦截，第三任修复其 2 处 26.x 编译缺陷）；core 334/e2e 31 绿 |
 | G-010 | FWorld 世界查询补全（4 签名） | W1 | **done**（2026-11-13） | session-g010 | g-010-world-query @d54f85a 合 main | [报告](reports/G-010.md)；4/4 落地：world.respawnPos（//? 双实现 getSharedSpawnPos↔getRespawnData）、world.lightAt(x,y,z).{sky,block}（2:1 合并，javap 证两代签名一致无换支）、world.playSoundFile（与 playSound 形态不同判 B，Clip 停止句柄=L1 遗留）；四节点编译绿 |
+
+## 2026-12-04 目录平铺 + 面板单分区改造（需求方 2026-12-04 两轮交互确认）
+
+> 磁盘布局 `macros/{keypress,event,services}/<packageId>/` → `macros/<packageId>/`；脚本类型改 manifest 顶级 `category` 字段声明（缺省按 config 推断）；editor 三分区合并为单列表+图标。三仓同批。
+
+| ID | 任务 | 阶段 | 状态 | Owner | 分支 | 备注 |
+|---|---|---|---|---|---|---|
+| T-510 | 目录平铺（mod core+product）+ editor 单分区侧栏 + Docs 全量同步 | 布局重塑 | **done**（2026-12-04） | session-zcode | main @ae15c46 / editor @c413ae1 / Docs @83ec8b8 | [报告](reports/T-510.md)；CategoryFolderMigrator 自动平铺（冲突跳过不覆盖）；ScriptEntry.id/MacroView.id=纯 packageId（旧格式 resolve 回退保留）；moveMacro 改"改类型"语义；marketplace 哈希盖注入后字节（否则误报本地改动）；core 751/product 26.3 162/e2e/四节点 build 全绿；editor vue-tsc+build+dev-stub 浏览器实测；Docs 22 文件 en+zh 对称+4 skills 零残留 |
