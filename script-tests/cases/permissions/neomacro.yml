@@ -1,6 +1,7 @@
 name: permissions
 version: 1.0.0
 author: neomacros
+category: event
 description: runtime permission request E2E case (manual: answer the dialog)
 permissions: [fs]
 config:

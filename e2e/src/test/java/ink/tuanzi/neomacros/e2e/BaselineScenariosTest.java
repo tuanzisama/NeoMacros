@@ -27,18 +27,19 @@ class BaselineScenariosTest {
     @TempDir
     Path dir;
 
-    /** Writes one script folder (manifest + index.js) below the event category. */
+    /** Writes one flat event-type script folder (manifest + index.js). */
     private static void fixture(Path scriptsDir, String name, String source) throws Exception {
         String stem = name.endsWith(".js") ? name.substring(0, name.length() - 3) : name;
         String slug = ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator.slug(stem);
         String pkgId = "e2e." + slug;
-        Path folder = scriptsDir.resolve("event").resolve(pkgId);
+        Path folder = scriptsDir.resolve(pkgId);
         Files.createDirectories(folder);
         Files.writeString(folder.resolve("neomacro.yml"), String.join("\n",
                 "package_id: " + pkgId,
                 "name: " + slug,
                 "version: 1.0.0",
                 "author: e2e",
+                "category: event",
                 "config:",
                 "  event:",
                 "    on: [game:start]",

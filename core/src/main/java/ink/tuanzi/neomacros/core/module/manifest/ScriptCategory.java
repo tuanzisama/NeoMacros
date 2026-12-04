@@ -3,9 +3,11 @@ package ink.tuanzi.neomacros.core.module.manifest;
 import ink.tuanzi.neomacros.core.module.ScriptMeta;
 
 /**
- * The three trigger categories a script folder can live in. The category
- * directory decides where GUI and commands look for candidates, and supplies
- * the default lifecycle a manifest may override.
+ * The three script types a manifest can declare through its top-level
+ * {@code category} field. The type decides which GUI and command surfaces
+ * list the script, and supplies the default lifecycle a manifest may
+ * override. The tokens double as the legacy category directory names below
+ * the macros root.
  */
 public enum ScriptCategory {
 
@@ -26,7 +28,7 @@ public enum ScriptCategory {
         this.defaultLifecycle = defaultLifecycle;
     }
 
-    /** The directory name below the macros root. */
+    /** The wire token ({@code keypress}/{@code event}/{@code services}) and legacy directory name. */
     public String dirName() {
         return dirName;
     }
@@ -36,7 +38,7 @@ public enum ScriptCategory {
         return defaultLifecycle;
     }
 
-    /** Resolves a directory name back to its category; null when unknown. */
+    /** Resolves a token back to its category; null when unknown. */
     public static ScriptCategory fromDirName(String name) {
         for (ScriptCategory category : values()) {
             if (category.dirName.equals(name)) {

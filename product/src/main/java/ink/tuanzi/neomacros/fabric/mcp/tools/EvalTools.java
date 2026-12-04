@@ -38,7 +38,7 @@ public final class EvalTools {
         properties.add("expression", stringProperty(
                 "The JavaScript expression (top-level await is available)"));
         properties.add("target", stringProperty(
-                "Optional script id to evaluate inside its context (category/name);"
+                "Optional script id to evaluate inside its context (the package id);"
                         + " omit for the shared devtools session"));
         JsonObject schema = objectSchema(properties, "expression");
         return new McpTool("eval_script",

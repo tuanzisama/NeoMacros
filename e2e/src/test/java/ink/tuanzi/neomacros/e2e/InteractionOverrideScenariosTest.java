@@ -110,13 +110,14 @@ class InteractionOverrideScenariosTest {
                     "});",
                     "export function startup() {}");
 
-            Path folder = dir.resolve("scripts").resolve("event")
+            Path folder = dir.resolve("scripts")
                     .resolve("g028-interaction");
             Files.createDirectories(folder);
             Files.writeString(folder.resolve("neomacro.yml"), String.join("\n",
                     "name: g028-interaction",
                     "version: 1.0.0",
                     "author: e2e",
+                    "category: event",
                     "config:",
                     "  event:",
                     "    on: [game:start]",

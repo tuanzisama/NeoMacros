@@ -80,6 +80,58 @@ class ManifestParserTest {
     }
 
     @Test
+    void parsesDeclaredCategoryField(@TempDir Path dir) throws IOException {
+        Files.writeString(dir.resolve("neomacro.yml"), """
+                package_id: a.declared
+                name: declared
+                version: 1.0.0
+                author: a
+                category: keypress
+                config:
+                  keypress: {}
+                """);
+        MacroManifest manifest = ManifestParser.parse(dir, m -> { });
+        assertEquals(ScriptCategory.KEYPRESS, manifest.category());
+    }
+
+    @Test
+    void categoryIsInferredFromTheConfigBlockWhenAbsent(@TempDir Path dir) throws IOException {
+        Files.writeString(dir.resolve("neomacro.yml"), """
+                package_id: a.inferred
+                name: inferred
+                version: 1.0.0
+                author: a
+                config:
+                  event:
+                    on: [tick]
+                """);
+        MacroManifest manifest = ManifestParser.parse(dir, m -> { });
+        assertEquals(ScriptCategory.EVENT, manifest.category());
+
+        Files.writeString(dir.resolve("neomacro.yml"), """
+                package_id: a.plain
+                name: plain
+                version: 1.0.0
+                author: a
+                """);
+        assertEquals(ScriptCategory.SERVICES, ManifestParser.parse(dir, m -> { }).category());
+    }
+
+    @Test
+    void invalidCategoryTokenIsRejected(@TempDir Path dir) throws IOException {
+        Files.writeString(dir.resolve("neomacro.yml"), """
+                package_id: a.bad
+                name: bad
+                version: 1.0.0
+                author: a
+                category: bogus
+                """);
+        ManifestParseException e = assertThrows(ManifestParseException.class,
+                () -> ManifestParser.parse(dir, m -> { }));
+        assertTrue(e.getMessage().contains("must be one of keypress, event, services"));
+    }
+
+    @Test
     void priorityIsYamlThenJson(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("neomacro.yml"),
                 "package_id: a.from_yaml\nname: from_yaml\nversion: 1.0.0\nauthor: a\n");
@@ -162,14 +214,14 @@ class ManifestParserTest {
     @Test
     void categoryDefaultsResolveThroughLifecycleOr() {
         MacroManifest without = new MacroManifest("a.n", "n", "1", "a", "", "", "", "", "",
-                List.of(), MacroConfig.EMPTY);
+                List.of(), MacroConfig.EMPTY, ScriptCategory.SERVICES);
         assertEquals(ScriptMeta.Lifecycle.ALWAYS, without.lifecycleOr(ScriptCategory.SERVICES));
         assertEquals(ScriptMeta.Lifecycle.WORLD, without.lifecycleOr(ScriptCategory.EVENT));
         assertEquals(ScriptMeta.Lifecycle.WORLD, without.lifecycleOr(ScriptCategory.KEYPRESS));
 
         MacroConfig.Service manual = new MacroConfig.Service(ScriptMeta.Lifecycle.MANUAL, null);
         MacroManifest with = new MacroManifest("a.n", "n", "1", "a", "", "", "", "", "",
-                List.of(), new MacroConfig(null, null, manual));
+                List.of(), new MacroConfig(null, null, manual), ScriptCategory.SERVICES);
         assertEquals(ScriptMeta.Lifecycle.MANUAL, with.lifecycleOr(ScriptCategory.SERVICES));
     }
 

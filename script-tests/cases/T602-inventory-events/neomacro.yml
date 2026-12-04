@@ -1,4 +1,5 @@
 name: t602-inventory-events
 version: 1.0.0
 author: neomacros
+category: services
 description: Inventory click/drop/sync/pickup event family observe case (needs a real world session)

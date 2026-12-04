@@ -30,10 +30,13 @@ import java.util.regex.Pattern;
  * @param main        entry file relative to the folder; empty uses {@code index.js}
  * @param permissions declared capabilities feeding the trust gate
  * @param config      typed behavior block; never null after parsing
+ * @param category    declared script type; never null after parsing (inferred
+ *                    from the config block when the field is absent)
  */
 public record MacroManifest(String packageId, String name, String version, String author,
                             String description, String license, String homepage, String supportURL,
-                            String main, List<String> permissions, MacroConfig config) {
+                            String main, List<String> permissions, MacroConfig config,
+                            ScriptCategory category) {
 
     /** Allowed slug grammar for {@code author} and {@code name}. */
     public static final Pattern SLUG_PATTERN = Pattern.compile("^[a-z0-9_]{1,64}$");
@@ -44,7 +47,7 @@ public record MacroManifest(String packageId, String name, String version, Strin
     /** Fields recognized at the top level; anything else draws a warning. */
     private static final List<String> KNOWN_FIELDS = List.of(
             "package_id", "name", "version", "author", "description", "license", "homepage",
-            "supportURL", "main", "permissions", "config");
+            "supportURL", "main", "permissions", "config", "category");
 
     /** Returns whether {@code value} is a valid {@code author} or {@code name} slug. */
     public static boolean isValidSlug(String value) {
@@ -111,6 +114,7 @@ public record MacroManifest(String packageId, String name, String version, Strin
                 warn.accept(source + ": unknown field '" + field + "' ignored");
             }
         }
+        MacroConfig config = parseConfig(document.get("config"), source, warn);
         return new MacroManifest(
                 packageId,
                 name,
@@ -122,10 +126,11 @@ public record MacroManifest(String packageId, String name, String version, Strin
                 optionalString(document, "supportURL"),
                 optionalString(document, "main"),
                 stringList(document.get("permissions"), source, "permissions", true),
-                parseConfig(document.get("config"), source, warn));
+                config,
+                parseCategory(document.get("category"), config, source));
     }
 
-    /** The lifecycle for a folder of the given category (config override or category default). */
+    /** The lifecycle for the given script type (config override or type default). */
     public ScriptMeta.Lifecycle lifecycleOr(ScriptCategory category) {
         MacroConfig.Service service = configOrEmpty().service();
         if (service != null && service.lifecycle() != null) {
@@ -186,6 +191,38 @@ public record MacroManifest(String packageId, String name, String version, Strin
             warn.accept("config section '" + name + "' does not apply to "
                     + category.dirName() + " macros and is ignored");
         }
+    }
+
+    /**
+     * Resolves the script type: an explicit top-level {@code category} field
+     * wins (validated against the known type tokens); when absent the type is
+     * inferred from the typed config block, matching the marketplace
+     * extractor.
+     */
+    private static ScriptCategory parseCategory(Object value, MacroConfig config, String source) {
+        if (value != null) {
+            String token = String.valueOf(value).trim();
+            ScriptCategory category = ScriptCategory.fromDirName(token);
+            if (category == null) {
+                throw new ManifestParseException(source + ": field 'category' ('" + token
+                        + "') must be one of keypress, event, services");
+            }
+            return category;
+        }
+        return inferCategory(config);
+    }
+
+    /** The config-based fallback used when the manifest omits {@code category}. */
+    public static ScriptCategory inferCategory(MacroConfig config) {
+        if (config != null) {
+            if (config.keypress() != null) {
+                return ScriptCategory.KEYPRESS;
+            }
+            if (config.event() != null) {
+                return ScriptCategory.EVENT;
+            }
+        }
+        return ScriptCategory.SERVICES;
     }
 
     /** Parses the {@code config} block into typed sections. */

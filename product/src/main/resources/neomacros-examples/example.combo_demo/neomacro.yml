@@ -4,6 +4,7 @@ package_id: example.combo_demo
 name: combo_demo
 version: 1.0.0
 author: example
+category: keypress
 description: logs when Ctrl+K is pressed (keydown edge + modifier example)
 
 config:

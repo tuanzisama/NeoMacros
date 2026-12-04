@@ -9,9 +9,9 @@ import java.util.List;
  * One script as the panel sees it: identity from the manifest, live state
  * from the module manager, and the current located error if any.
  *
- * @param id          the unique id {@code category/package_id}
+ * @param id          the unique id (the {@code package_id} itself)
  * @param packageId   the globally unique package id {@code author.name}
- * @param category    the trigger category (directory)
+ * @param category    the declared script type (keypress/event/services)
  * @param name        the manifest name
  * @param version     the manifest version
  * @param author      the manifest author

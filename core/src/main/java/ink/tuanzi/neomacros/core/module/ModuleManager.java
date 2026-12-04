@@ -4,6 +4,7 @@ import ink.tuanzi.neomacros.core.api.bindgen.BindingRegistry;
 import ink.tuanzi.neomacros.core.api.bindgen.LoadTracker;
 import ink.tuanzi.neomacros.core.api.bindgen.PermissionView;
 import ink.tuanzi.neomacros.core.api.bindgen.PermissionViewResolver;
+import ink.tuanzi.neomacros.core.module.manifest.CategoryFolderMigrator;
 import ink.tuanzi.neomacros.core.module.manifest.ManifestParseException;
 import ink.tuanzi.neomacros.core.module.manifest.ManifestParser;
 import ink.tuanzi.neomacros.core.module.manifest.ScriptCategory;
@@ -31,9 +32,10 @@ import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
- * Discovers, loads, unloads, and reloads script folders below the macros
- * root ({@code keypress/event/services}, one folder with a {@code neomacro.*}
- * manifest per script). Loading opens a fresh engine session per module,
+ * Discovers, loads, unloads, and reloads script folders directly below the
+ * macros root (one folder with a {@code neomacro.*} manifest per script;
+ * legacy category directories are flattened automatically). Loading opens a
+ * fresh engine session per module,
  * installs the binding tree, imports the resolved entry file, requires the
  * {@code startup} export, wires the manifest-declared triggers (event
  * auto-subscriptions, the service activation call), reads the {@code
@@ -172,63 +174,58 @@ public final class ModuleManager implements AutoCloseable {
     }
 
     /**
-     * Scans every category directory one level deep and returns the valid
-     * script entries (keypress, then event, then services; folders sorted by
-     * name within a category). Invalid or duplicate folders land in
-     * {@link #errors()}.
+     * Scans the macros root one level deep and returns the valid script
+     * entries (folders sorted by name). Legacy category directories from the
+     * two-level layout are flattened first; folders rejected by migration,
+     * parse, or validation land in {@link #errors()}.
      */
     public List<ScriptEntry> discover() {
+        CategoryFolderMigrator.flattenIfNeeded(macrosRoot, warn);
         List<ScriptEntry> entries = new ArrayList<>();
         List<ScriptLoadError> errors = new ArrayList<>();
         Set<String> names = new HashSet<>();
-        for (ScriptCategory category : ScriptCategory.values()) {
-            Path categoryDir = macrosRoot.resolve(category.dirName());
-            if (!Files.isDirectory(categoryDir)) {
+        List<Path> folders = List.of();
+        try (Stream<Path> files = Files.list(macrosRoot)) {
+            folders = files.filter(Files::isDirectory)
+                    .filter(p -> !CategoryFolderMigrator.isLegacyCategoryDir(p.getFileName().toString()))
+                    .sorted(java.util.Comparator.comparing(p -> p.getFileName().toString()))
+                    .toList();
+        } catch (IOException e) {
+            warn.accept("script discovery failed: " + e.getMessage());
+        }
+        for (Path folder : folders) {
+            Path effectiveFolder = folder;
+            ink.tuanzi.neomacros.core.module.manifest.MacroManifest manifest;
+            try {
+                var migration = ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator
+                        .migrateIfNeeded(folder, warn, migrationListener);
+                effectiveFolder = migration.folder();
+                manifest = ManifestParser.parse(effectiveFolder, warn);
+                manifest.validateFor(manifest.category(), warn);
+            } catch (ManifestParseException e) {
+                errors.add(new ScriptLoadError(effectiveFolder, e.getMessage()));
                 continue;
             }
-            List<Path> folders;
-            try (Stream<Path> files = Files.list(categoryDir)) {
-                folders = files.filter(Files::isDirectory)
-                        .sorted(java.util.Comparator.comparing(p -> p.getFileName().toString()))
-                        .toList();
-            } catch (IOException e) {
-                warn.accept("script discovery failed in " + category.dirName() + ": " + e.getMessage());
+            String folderName = effectiveFolder.getFileName().toString();
+            if (!folderName.equals(manifest.packageId())) {
+                errors.add(new ScriptLoadError(effectiveFolder,
+                        "folder name '" + folderName + "' does not match package_id '"
+                                + manifest.packageId() + "' (rename folder to '"
+                                + manifest.packageId() + "')"));
                 continue;
             }
-            for (Path folder : folders) {
-                Path effectiveFolder = folder;
-                ink.tuanzi.neomacros.core.module.manifest.MacroManifest manifest;
-                try {
-                    var migration = ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator
-                            .migrateIfNeeded(folder, warn, migrationListener);
-                    effectiveFolder = migration.folder();
-                    manifest = ManifestParser.parse(effectiveFolder, warn);
-                    manifest.validateFor(category, warn);
-                } catch (ManifestParseException e) {
-                    errors.add(new ScriptLoadError(effectiveFolder, e.getMessage()));
-                    continue;
-                }
-                String folderName = effectiveFolder.getFileName().toString();
-                if (!folderName.equals(manifest.packageId())) {
-                    errors.add(new ScriptLoadError(effectiveFolder,
-                            "folder name '" + folderName + "' does not match package_id '"
-                                    + manifest.packageId() + "' (rename folder to '"
-                                    + manifest.packageId() + "')"));
-                    continue;
-                }
-                Path entryFile = resolveEntry(effectiveFolder, manifest);
-                if (entryFile == null) {
-                    errors.add(new ScriptLoadError(effectiveFolder,
-                            "'" + manifest.name() + "': no entry file (index.js or manifest 'main')"));
-                    continue;
-                }
-                if (!names.add(manifest.name())) {
-                    errors.add(new ScriptLoadError(effectiveFolder,
-                            "duplicate script name '" + manifest.name() + "' (already used by another folder)"));
-                    continue;
-                }
-                entries.add(new ScriptEntry(category, effectiveFolder, manifest, entryFile));
+            Path entryFile = resolveEntry(effectiveFolder, manifest);
+            if (entryFile == null) {
+                errors.add(new ScriptLoadError(effectiveFolder,
+                        "'" + manifest.name() + "': no entry file (index.js or manifest 'main')"));
+                continue;
             }
+            if (!names.add(manifest.name())) {
+                errors.add(new ScriptLoadError(effectiveFolder,
+                        "duplicate script name '" + manifest.name() + "' (already used by another folder)"));
+                continue;
+            }
+            entries.add(new ScriptEntry(manifest.category(), effectiveFolder, manifest, entryFile));
         }
         lastEntries = List.copyOf(entries);
         lastErrors = List.copyOf(errors);

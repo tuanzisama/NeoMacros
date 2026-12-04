@@ -10,6 +10,7 @@ name: hello_key            # unique ID: commands, the trust table and the
                            # all three category directories
 version: 2.0.0
 author: example
+category: keypress
 
 # ---- Optional fields ----
 description: prints a chat line when J is pressed (keypress example)

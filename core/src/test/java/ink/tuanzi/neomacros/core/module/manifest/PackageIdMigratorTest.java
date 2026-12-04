@@ -128,7 +128,7 @@ class PackageIdMigratorTest {
 
     @Test
     void newFormatFolderMismatchIsRejectedNotAutoRenamed(@TempDir Path root) throws Exception {
-        Path wrongDir = root.resolve("services").resolve("wrong_folder");
+        Path wrongDir = root.resolve("wrong_folder");
         Files.createDirectories(wrongDir);
         Files.writeString(wrongDir.resolve("neomacro.yml"),
                 "package_id: alice.right_name\nname: right_name\nversion: 1.0.0\nauthor: alice\n");

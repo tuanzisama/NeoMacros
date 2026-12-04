@@ -101,7 +101,7 @@ public final class MarketplaceService implements AutoCloseable {
 
         /**
          * Atomically installs or replaces a staged package folder under
-         * {@code macros/<category>/<packageId>}, refreshes the module manager,
+         * {@code macros/<packageId>}, refreshes the module manager,
          * and returns the resulting {@link MacroView}. Runs on {@link GameRunner}.
          */
         MacroView commitStagedPackage(Path stagingDir, ScriptCategory category, MacroManifest manifest,

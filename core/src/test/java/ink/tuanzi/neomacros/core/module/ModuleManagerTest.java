@@ -118,10 +118,10 @@ class ModuleManagerTest {
         }
     }
 
-    /** Writes one script folder with a YAML manifest and an index.js entry. */
-    private static void writeScript(Path root, String category, String folder,
+    /** Writes one flat script folder with a YAML manifest and an index.js entry. */
+    private static void writeScript(Path root, String folder,
                                     String manifestYaml, String js) throws IOException {
-        Path dir = root.resolve(category).resolve(folder);
+        Path dir = root.resolve(folder);
         Files.createDirectories(dir);
         if (manifestYaml != null) {
             Files.writeString(dir.resolve("neomacro.yml"), manifestYaml);
@@ -156,7 +156,7 @@ class ModuleManagerTest {
 
     @Test
     void loadsFolderAndBuildsMetaFromManifest(@TempDir Path root) throws Exception {
-        writeScript(root, "event", "tester.hello",
+        writeScript(root, "tester.hello",
                 MANIFEST.formatted("hello") + EVENT_CONFIG + "permissions:\n  - fs\n", "// stub");
         var engine = new StubEngine();
 
@@ -177,7 +177,7 @@ class ModuleManagerTest {
 
     @Test
     void loadStoresTheResolvedPermissionViewAndHash(@TempDir Path root) throws Exception {
-        writeScript(root, "event", "tester.gated",
+        writeScript(root, "tester.gated",
                 MANIFEST.formatted("gated") + EVENT_CONFIG + "permissions:\n  - fs\n", "// stub");
         var engine = new StubEngine();
         var view = new PermissionView.GrantableView(java.util.Set.of());
@@ -198,8 +198,8 @@ class ModuleManagerTest {
 
     @Test
     void categorySuppliesDefaultLifecycle(@TempDir Path root) throws Exception {
-        writeScript(root, "services", "tester.svc", MANIFEST.formatted("svc"), "// stub");
-        writeScript(root, "keypress", "tester.key", MANIFEST.formatted("key") + KEYPRESS_CONFIG, "// stub");
+        writeScript(root, "tester.svc", MANIFEST.formatted("svc"), "// stub");
+        writeScript(root, "tester.key", MANIFEST.formatted("key") + KEYPRESS_CONFIG, "// stub");
         var engine = new StubEngine();
 
         try (ScriptRuntime rt = runtime(engine);
@@ -216,7 +216,7 @@ class ModuleManagerTest {
 
     @Test
     void serviceLifecycleOverridesCategoryDefault(@TempDir Path root) throws Exception {
-        writeScript(root, "services", "tester.late",
+        writeScript(root, "tester.late",
                 MANIFEST.formatted("late") + "config:\n  service:\n    lifecycle: world\n", "// stub");
         var engine = new StubEngine();
 
@@ -232,7 +232,7 @@ class ModuleManagerTest {
 
     @Test
     void unloadRunsDisposeUnsubscribesAndCloses(@TempDir Path root) throws Exception {
-        writeScript(root, "event", "tester.beta", MANIFEST.formatted("beta") + EVENT_CONFIG, "// stub");
+        writeScript(root, "tester.beta", MANIFEST.formatted("beta") + EVENT_CONFIG, "// stub");
         var engine = new StubEngine();
 
         try (ScriptRuntime rt = runtime(engine);
@@ -256,13 +256,13 @@ class ModuleManagerTest {
 
     @Test
     void invalidFoldersAreCollectedWithoutBlockingOthers(@TempDir Path root) throws Exception {
-        writeScript(root, "event", "no_manifest", null, "// stub");
-        writeScript(root, "event", "no_author", "name: x\nversion: 1.0.0\n", "// stub");
-        writeScript(root, "event", "tester.no_entry", MANIFEST.formatted("no_entry") + EVENT_CONFIG, null);
-        writeScript(root, "services", "tester.dup", MANIFEST.formatted("dup"), "// stub");
-        writeScript(root, "keypress", "other.dup",
+        writeScript(root, "no_manifest", null, "// stub");
+        writeScript(root, "no_author", "name: x\nversion: 1.0.0\n", "// stub");
+        writeScript(root, "tester.no_entry", MANIFEST.formatted("no_entry") + EVENT_CONFIG, null);
+        writeScript(root, "tester.dup", MANIFEST.formatted("dup"), "// stub");
+        writeScript(root, "other.dup",
                 "package_id: other.dup\nname: dup\nversion: 1.0.0\nauthor: other\n" + KEYPRESS_CONFIG, "// stub");
-        writeScript(root, "event", "tester.good", MANIFEST.formatted("good") + EVENT_CONFIG, "// stub");
+        writeScript(root, "tester.good", MANIFEST.formatted("good") + EVENT_CONFIG, "// stub");
         var engine = new StubEngine();
 
         try (ScriptRuntime rt = runtime(engine);
@@ -281,8 +281,8 @@ class ModuleManagerTest {
 
     @Test
     void keypressFoldersRequireTheKeypressConfig(@TempDir Path root) throws Exception {
-        writeScript(root, "keypress", "tester.bare", MANIFEST.formatted("bare"), "// stub");
-        writeScript(root, "keypress", "tester.fine", MANIFEST.formatted("fine") + KEYPRESS_CONFIG, "// stub");
+        writeScript(root, "tester.bare", MANIFEST.formatted("bare") + "category: keypress\n", "// stub");
+        writeScript(root, "tester.fine", MANIFEST.formatted("fine") + KEYPRESS_CONFIG, "// stub");
         var engine = new StubEngine();
 
         try (ScriptRuntime rt = runtime(engine);
@@ -297,7 +297,7 @@ class ModuleManagerTest {
 
     @Test
     void entryResolutionPrefersIndexThenMain(@TempDir Path root) throws Exception {
-        Path folder = root.resolve("event").resolve("tester.custom");
+        Path folder = root.resolve("tester.custom");
         Files.createDirectories(folder);
         Files.writeString(folder.resolve("neomacro.yml"),
                 MANIFEST.formatted("custom") + EVENT_CONFIG + "main: run/start.js\n");
@@ -310,17 +310,17 @@ class ModuleManagerTest {
             manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
             assertTrue(manager.loaded("custom").isPresent());
             assertTrue(manager.loaded("custom").get().source()
-                    .endsWith(root.resolve("event").resolve("tester.custom").resolve("run").resolve("start.js")));
+                    .endsWith(root.resolve("tester.custom").resolve("run").resolve("start.js")));
         }
     }
 
     @Test
     void entryMainCannotEscapeTheFolder(@TempDir Path root) throws Exception {
-        Path folder = root.resolve("event").resolve("tester.escape");
+        Path folder = root.resolve("tester.escape");
         Files.createDirectories(folder);
         Files.writeString(folder.resolve("neomacro.yml"),
                 MANIFEST.formatted("escape") + EVENT_CONFIG + "main: ../outside.js\n");
-        Files.writeString(root.resolve("event").resolve("outside.js"), "// stub");
+        Files.writeString(root.resolve("outside.js"), "// stub");
         var engine = new StubEngine();
 
         try (ScriptRuntime rt = runtime(engine);
@@ -333,7 +333,7 @@ class ModuleManagerTest {
 
     @Test
     void loadPhasePrefiltersNonMatchingLifecycle(@TempDir Path root) throws Exception {
-        writeScript(root, "keypress", "tester.gamma", MANIFEST.formatted("gamma") + KEYPRESS_CONFIG, "// stub");
+        writeScript(root, "tester.gamma", MANIFEST.formatted("gamma") + KEYPRESS_CONFIG, "// stub");
         var engine = new StubEngine();
 
         try (ScriptRuntime rt = runtime(engine);
@@ -347,7 +347,7 @@ class ModuleManagerTest {
 
     @Test
     void loadByNameStartsManualScripts(@TempDir Path root) throws Exception {
-        writeScript(root, "services", "tester.manual",
+        writeScript(root, "tester.manual",
                 MANIFEST.formatted("manual") + "config:\n  service:\n    lifecycle: manual\n", "// stub");
         var engine = new StubEngine();
 
@@ -376,7 +376,7 @@ class ModuleManagerTest {
 
     @Test
     void triggerDispatchesToStartupExport(@TempDir Path root) throws Exception {
-        writeScript(root, "keypress", "tester.ping",
+        writeScript(root, "tester.ping",
                 MANIFEST.formatted("ping") + "config:\n  keypress:\n    key_code: key.keyboard.j\n",
                 "// stub");
         var engine = new StubEngine();
@@ -396,7 +396,7 @@ class ModuleManagerTest {
 
     @Test
     void eventOnAutoSubscribesStartup(@TempDir Path root) throws Exception {
-        writeScript(root, "event", "tester.sub", MANIFEST.formatted("sub") + EVENT_CONFIG, "// stub");
+        writeScript(root, "tester.sub", MANIFEST.formatted("sub") + EVENT_CONFIG, "// stub");
         var engine = new StubEngine();
 
         try (ScriptRuntime rt = runtime(engine);
@@ -422,9 +422,9 @@ class ModuleManagerTest {
 
     @Test
     void eventOnNamesValidateAgainstTheCatalog(@TempDir Path root) throws Exception {
-        writeScript(root, "event", "tester.bad_event",
+        writeScript(root, "tester.bad_event",
                 MANIFEST.formatted("bad_event") + "config:\n  event:\n    on: [totally:bogus]\n", "// stub");
-        writeScript(root, "event", "tester.good_event",
+        writeScript(root, "tester.good_event",
                 MANIFEST.formatted("good_event") + EVENT_CONFIG, "// stub");
         var engine = new StubEngine();
         EventCatalog catalog = new EventCatalog();
@@ -447,7 +447,7 @@ class ModuleManagerTest {
 
     @Test
     void missingStartupExportIsALoadError(@TempDir Path root) throws Exception {
-        writeScript(root, "event", "tester.old_style", MANIFEST.formatted("old_style") + EVENT_CONFIG, "// stub");
+        writeScript(root, "tester.old_style", MANIFEST.formatted("old_style") + EVENT_CONFIG, "// stub");
         var engine = new StubEngine();
         engine.hideStartup.set(true);
 
@@ -465,7 +465,7 @@ class ModuleManagerTest {
 
     @Test
     void servicesGetStartupOnActivation(@TempDir Path root) throws Exception {
-        writeScript(root, "services", "tester.boot", MANIFEST.formatted("boot"), "// stub");
+        writeScript(root, "tester.boot", MANIFEST.formatted("boot"), "// stub");
         var engine = new StubEngine();
 
         try (ScriptRuntime rt = runtime(engine);
@@ -480,8 +480,8 @@ class ModuleManagerTest {
 
     @Test
     void autoloadFilterSuppressesAutomaticAndManualLoads(@TempDir Path root) throws Exception {
-        writeScript(root, "event", "tester.disabled_one", MANIFEST.formatted("disabled_one") + EVENT_CONFIG, "// stub");
-        writeScript(root, "event", "tester.enabled_one", MANIFEST.formatted("enabled_one") + EVENT_CONFIG, "// stub");
+        writeScript(root, "tester.disabled_one", MANIFEST.formatted("disabled_one") + EVENT_CONFIG, "// stub");
+        writeScript(root, "tester.enabled_one", MANIFEST.formatted("enabled_one") + EVENT_CONFIG, "// stub");
         var engine = new StubEngine();
 
         try (ScriptRuntime rt = runtime(engine);
@@ -496,8 +496,8 @@ class ModuleManagerTest {
 
     @Test
     void taskRegistryTracksActivationsTriggersAndStops(@TempDir Path root) throws Exception {
-        writeScript(root, "keypress", "tester.ping", MANIFEST.formatted("ping") + KEYPRESS_CONFIG, "// stub");
-        writeScript(root, "services", "tester.boot", MANIFEST.formatted("boot"), "// stub");
+        writeScript(root, "tester.ping", MANIFEST.formatted("ping") + KEYPRESS_CONFIG, "// stub");
+        writeScript(root, "tester.boot", MANIFEST.formatted("boot"), "// stub");
         var engine = new StubEngine();
         var tasks = new ink.tuanzi.neomacros.core.task.TaskRegistry();
 
@@ -531,7 +531,7 @@ class ModuleManagerTest {
 
     @Test
     void watchScanLoadsNewReloadsChangedUnloadsDeleted(@TempDir Path root) throws Exception {
-        writeScript(root, "event", "tester.watched", MANIFEST.formatted("watched") + EVENT_CONFIG, "// stub");
+        writeScript(root, "tester.watched", MANIFEST.formatted("watched") + EVENT_CONFIG, "// stub");
         var engine = new StubEngine();
 
         try (ScriptRuntime rt = runtime(engine);
@@ -543,13 +543,13 @@ class ModuleManagerTest {
             assertTrue(manager.loaded("watched").isEmpty());
 
             // A new folder appears.
-            writeScript(root, "event", "tester.fresh", MANIFEST.formatted("fresh") + EVENT_CONFIG, "// stub");
+            writeScript(root, "tester.fresh", MANIFEST.formatted("fresh") + EVENT_CONFIG, "// stub");
             manager.checkForChanges();
             assertTrue(manager.loaded("fresh").isPresent());
 
             // A file inside the folder changes (mtime bump): a known but
             // previously unwatched-load folder loads on change.
-            Path entry = root.resolve("event").resolve("tester.watched").resolve("index.js");
+            Path entry = root.resolve("tester.watched").resolve("index.js");
             Files.setLastModifiedTime(entry, FileTime.fromMillis(System.currentTimeMillis() + 4000));
             manager.checkForChanges();
             assertTrue(manager.loaded("watched").isPresent());
@@ -561,7 +561,7 @@ class ModuleManagerTest {
             assertEquals(2, engine.imported.stream().filter("watched"::equals).count());
 
             // The folder disappears.
-            deleteRecursively(root.resolve("event").resolve("tester.fresh"));
+            deleteRecursively(root.resolve("tester.fresh"));
             manager.checkForChanges();
             assertTrue(manager.loaded("fresh").isEmpty());
         }
@@ -569,7 +569,7 @@ class ModuleManagerTest {
 
     @Test
     void loadAndUnloadListenersFire(@TempDir Path root) throws Exception {
-        writeScript(root, "event", "tester.listened", MANIFEST.formatted("listened") + EVENT_CONFIG, "// stub");
+        writeScript(root, "tester.listened", MANIFEST.formatted("listened") + EVENT_CONFIG, "// stub");
         var engine = new StubEngine();
         List<String> events = new ArrayList<>();
 
@@ -585,7 +585,7 @@ class ModuleManagerTest {
 
     @Test
     void trackerIsAttributedDuringImport(@TempDir Path root) throws Exception {
-        writeScript(root, "event", "tester.epsilon", MANIFEST.formatted("epsilon") + EVENT_CONFIG, "// stub");
+        writeScript(root, "tester.epsilon", MANIFEST.formatted("epsilon") + EVENT_CONFIG, "// stub");
         var engine = new StubEngine();
 
         try (ScriptRuntime rt = runtime(engine);
@@ -597,7 +597,7 @@ class ModuleManagerTest {
 
     @Test
     void loadFailureIsolatesAndCleansUp(@TempDir Path root) throws Exception {
-        writeScript(root, "event", "tester.zeta", MANIFEST.formatted("zeta") + EVENT_CONFIG, "// stub");
+        writeScript(root, "tester.zeta", MANIFEST.formatted("zeta") + EVENT_CONFIG, "// stub");
         var engine = new StubEngine();
 
         try (ScriptRuntime rt = runtime(engine);
@@ -607,6 +607,85 @@ class ModuleManagerTest {
             engine.failNext.set(true);
             assertThrows(ScriptError.class, () -> manager.load(entry));
             assertTrue(manager.loaded().isEmpty());
+        }
+    }
+
+    @Test
+    void categoryComesFromTheManifestDeclaration(@TempDir Path root) throws Exception {
+        // Declared keypress with only an event config: validation keys on the
+        // declaration, so the missing config.keypress block rejects it.
+        writeScript(root, "tester.declared",
+                MANIFEST.formatted("declared") + "category: keypress\n" + EVENT_CONFIG, "// stub");
+        writeScript(root, "tester.matched",
+                MANIFEST.formatted("matched") + "category: event\n" + EVENT_CONFIG, "// stub");
+        var engine = new StubEngine();
+
+        try (ScriptRuntime rt = runtime(engine);
+             ModuleManager manager = manager(rt, root, m -> { })) {
+            manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
+            assertTrue(manager.loaded("matched").isPresent());
+            assertEquals(ScriptCategory.EVENT,
+                    manager.loaded("matched").get().entry().category());
+            assertTrue(manager.loaded("declared").isEmpty());
+            assertTrue(manager.errors().stream()
+                    .anyMatch(e -> e.message().contains("config.keypress")));
+        }
+    }
+
+    @Test
+    void invalidCategoryTokenIsRejected(@TempDir Path root) throws Exception {
+        writeScript(root, "tester.bogus",
+                MANIFEST.formatted("bogus") + "category: bogus\n" + EVENT_CONFIG, "// stub");
+        var engine = new StubEngine();
+
+        try (ScriptRuntime rt = runtime(engine);
+             ModuleManager manager = manager(rt, root, m -> { })) {
+            manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
+            assertTrue(manager.loaded("bogus").isEmpty());
+            assertTrue(manager.errors().stream().anyMatch(e -> e.message()
+                    .contains("must be one of keypress, event, services")));
+        }
+    }
+
+    @Test
+    void legacyCategoryFoldersAreFlattenedOnDiscovery(@TempDir Path root) throws Exception {
+        writeScript(root.resolve("event"), "tester.legacy",
+                MANIFEST.formatted("legacy") + EVENT_CONFIG, "// stub");
+        var engine = new StubEngine();
+
+        try (ScriptRuntime rt = runtime(engine);
+             ModuleManager manager = manager(rt, root, m -> { })) {
+            manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
+
+            assertTrue(manager.loaded("legacy").isPresent());
+            assertEquals(ScriptCategory.EVENT,
+                    manager.loaded("legacy").get().entry().category());
+            // The folder moved to the macros root and its manifest declares the type.
+            assertFalse(Files.exists(root.resolve("event")));
+            assertTrue(Files.isDirectory(root.resolve("tester.legacy")));
+            String manifest = Files.readString(
+                    root.resolve("tester.legacy").resolve("neomacro.yml"));
+            assertTrue(manifest.contains("category: \"event\""), manifest);
+            assertTrue(manager.errors().isEmpty());
+        }
+    }
+
+    @Test
+    void flattenSkipsConflictingRootFolders(@TempDir Path root) throws Exception {
+        writeScript(root, "tester.dup", MANIFEST.formatted("dup"), "// stub");
+        writeScript(root.resolve("services"), "tester.dup", MANIFEST.formatted("dup"), "// stub");
+        List<String> warnings = new ArrayList<>();
+        var engine = new StubEngine();
+
+        try (ScriptRuntime rt = runtime(engine);
+             ModuleManager manager = manager(rt, root, warnings::add)) {
+            manager.loadPhase(ScriptMeta.Lifecycle.ALWAYS);
+
+            // The root copy loads; the legacy copy is untouched for manual resolution.
+            assertTrue(manager.loaded("dup").isPresent());
+            assertTrue(Files.isDirectory(root.resolve("services").resolve("tester.dup")));
+            assertTrue(warnings.stream().anyMatch(w -> w.contains("already exists at the macros root")),
+                    "warnings were: " + warnings);
         }
     }
 

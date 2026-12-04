@@ -211,7 +211,7 @@ public final class ApiV1 {
             desc = "The game main thread did not answer within 5 seconds")
     public MacroView macroAction(
             @NmParam(value = "id", multi = true)
-            @NmDesc("The macro id category/name (may contain slashes)") String id,
+            @NmDesc("The macro id (the package id, e.g. author.name)") String id,
             @NmParam("action") @NmDesc("One of enable, disable, start, stop, reload")
             String action) {
         return game.call(() -> backend.macroAction(id, action));
@@ -264,7 +264,7 @@ public final class ApiV1 {
     @NmError(status = 404, code = "not_found", desc = "Unknown macro")
     public FilesResponse listFiles(
             @NmParam(value = "id", multi = true)
-            @NmDesc("The macro id category/name (may contain slashes)") String id) {
+            @NmDesc("The macro id (the package id, e.g. author.name)") String id) {
         return backend.listFiles(id);
     }
 
@@ -306,7 +306,7 @@ public final class ApiV1 {
             desc = "The game main thread did not answer within 5 seconds")
     public void deleteMacro(
             @NmParam(value = "id", multi = true)
-            @NmDesc("The macro id category/name (may contain slashes)") String id,
+            @NmDesc("The macro id (the package id, e.g. author.name)") String id,
             ApiContext context) {
         if (!confirmed(context)) {
             throw ApiError.unprocessable("macro deletion needs a body of {\"confirm\":true}");

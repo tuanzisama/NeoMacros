@@ -7,6 +7,7 @@ package_id: example.hello_world
 name: hello_world
 version: 2.0.0
 author: example
+category: event
 description: greets you on world join (event example)
 
 config:

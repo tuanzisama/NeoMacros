@@ -10,6 +10,7 @@ package_id: example.uptime
 name: uptime
 version: 2.0.0
 author: example
+category: services
 description: reports the session uptime every 5 minutes (service example)
 
 config:

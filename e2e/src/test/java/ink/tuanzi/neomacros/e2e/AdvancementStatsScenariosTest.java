@@ -176,13 +176,14 @@ class AdvancementStatsScenariosTest {
                     "});",
                     "export function startup() {}");
 
-            Path folder = dir.resolve("scripts").resolve("event")
+            Path folder = dir.resolve("scripts")
                     .resolve("g018-advancement-stats");
             Files.createDirectories(folder);
             Files.writeString(folder.resolve("neomacro.yml"), String.join("\n",
                     "name: g018-advancement-stats",
                     "version: 1.0.0",
                     "author: e2e",
+                    "category: event",
                     "config:",
                     "  event:",
                     "    on: [game:start]",

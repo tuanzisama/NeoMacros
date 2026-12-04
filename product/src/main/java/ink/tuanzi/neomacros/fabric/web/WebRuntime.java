@@ -688,7 +688,7 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         boolean duplicate = modules.discover().stream()
                 .anyMatch(entry -> entry.name().equals(name) || entry.packageId().equals(packageId));
         Path folder = macrosDir.toAbsolutePath().normalize()
-                .resolve(parsed.dirName()).resolve(packageId).normalize();
+                .resolve(packageId).normalize();
         if (duplicate || Files.exists(folder)) {
             throw ApiError.conflict("a macro named '" + name + "' or package '" + packageId
                     + "' already exists");
@@ -700,6 +700,7 @@ public final class WebRuntime implements PanelBackend, GameRunner,
             manifest.append("name: ").append(yamlQuote(name)).append('\n');
             manifest.append("version: ").append(yamlQuote("0.0.1")).append('\n');
             manifest.append("author: ").append(yamlQuote(author)).append('\n');
+            manifest.append("category: ").append(yamlQuote(parsed.dirName())).append('\n');
             if (description != null && !description.isBlank()) {
                 manifest.append("description: ").append(yamlQuote(oneLine(description)))
                         .append('\n');
@@ -742,46 +743,31 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         String name = entry.name();
         String packageId = entry.packageId();
         Path root = macrosDir.toAbsolutePath().normalize();
-        Path source = entry.folder().toAbsolutePath().normalize();
-        if (!source.getParent().normalize()
-                .equals(root.resolve(entry.category().dirName()).normalize())) {
-            throw ApiError.forbidden("refusing to move from outside a category folder");
-        }
-        Path destination = root.resolve(target.dirName()).resolve(packageId).normalize();
-        if (Files.exists(destination)) {
-            throw ApiError.conflict(
-                    "a folder named '" + packageId + "' already exists in '" + to + "'");
-        }
-        Path realRoot = realPath(root);
-        Path realSource = realPath(source);
-        Path realDestinationParent = destination.getParent() == null
-                ? null : nearestExistingReal(destination.getParent());
-        if (realRoot == null || realSource == null || !realSource.startsWith(realRoot)
-                || realDestinationParent == null || !realDestinationParent.startsWith(realRoot)) {
-            throw ApiError.forbidden("refusing to move outside the macros root");
+        Path folder = entry.folder().toAbsolutePath().normalize();
+        if (!folder.getParent().normalize().equals(root.normalize())) {
+            throw ApiError.forbidden("refusing to rewrite outside the macros root");
         }
         if (modules.loaded(name).isPresent()) {
             modules.unload(name);
         }
         try {
-            Files.move(source, destination);
-            // The config block is category-typed: a cross-category move
-            // regenerates it (identity fields are preserved verbatim).
-            Files.writeString(destination.resolve("neomacro.yml"),
+            // A type change is a manifest rewrite: the flat folder stays in
+            // place and the config block regenerates for the target type.
+            Files.writeString(folder.resolve("neomacro.yml"),
                     rewriteManifestFor(entry.manifest(), target));
-            Files.deleteIfExists(destination.resolve("neomacro.json"));
+            Files.deleteIfExists(folder.resolve("neomacro.json"));
         } catch (IOException e) {
             throw new ApiError(500, ApiError.INTERNAL,
-                    "cannot move the macro folder: " + e.getMessage());
+                    "cannot rewrite the macro manifest: " + e.getMessage());
         }
-        // The name-keyed autoload/keybinds state follows automatically; the
-        // scan drops the old folder's watch and loads the new one.
-        MacroView moved = runScanSuppressing(entry.folder(), () -> modules.discover().stream()
+        // The name-keyed autoload/keybinds state is unaffected; the scan
+        // re-parses the manifest with its new category.
+        MacroView moved = runScanSuppressing(folder, () -> modules.discover().stream()
                 .filter(fresh -> fresh.packageId().equals(packageId))
                 .findFirst()
                 .map(this::view)
                 .orElseThrow(() -> new ApiError(500, ApiError.INTERNAL,
-                        "the macro moved but did not re-parse in '" + to + "'")));
+                        "the macro type changed but it did not re-parse as '" + to + "'")));
         var market = marketplaceService;
         if (market != null) {
             market.onMacroMoved(packageId, target.dirName());
@@ -797,9 +783,8 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         String packageId = entry.packageId();
         Path root = macrosDir.toAbsolutePath().normalize();
         Path folder = entry.folder().toAbsolutePath().normalize();
-        if (!folder.getParent().normalize()
-                .equals(root.resolve(entry.category().dirName()).normalize())) {
-            throw ApiError.forbidden("refusing to delete outside a category folder");
+        if (!folder.getParent().normalize().equals(root.normalize())) {
+            throw ApiError.forbidden("refusing to delete outside the macros root");
         }
         Path realFolder = realPath(folder);
         Path realRoot = realPath(root);
@@ -823,13 +808,15 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         }
     }
 
-    /** Finds the entry for a category/package_id id, package_id, bare name, or legacy category/name. */
+    /** Finds the entry for a package id, bare name, or legacy category-prefixed id. */
     private Optional<ScriptEntry> resolve(String id) {
         return modules.discover().stream()
                 .filter(entry -> entry.id().equals(id)
                         || entry.packageId().equals(id)
                         || entry.name().equals(id)
-                        || (entry.category().dirName() + "/" + entry.name()).equals(id))
+                        || (entry.category().dirName() + "/" + entry.packageId()).equals(id)
+                        || (entry.category().dirName() + "/" + entry.name()).equals(id)
+                        || (entry.category().dirName() + ":" + entry.name()).equals(id))
                 .findFirst();
     }
 
@@ -949,9 +936,10 @@ public final class WebRuntime implements PanelBackend, GameRunner,
     }
 
     /**
-     * Regenerates a manifest for its new category after a cross-category
-     * move: identity fields carry over, the config block is rebuilt for the
-     * target type (existing values of the matching section are kept).
+     * Regenerates a manifest for its new category after a type change:
+     * identity fields carry over, the declared {@code category} and the
+     * config block are rebuilt for the target type (existing values of the
+     * matching section are kept).
      */
     private static String rewriteManifestFor(ink.tuanzi.neomacros.core.module.manifest.MacroManifest manifest,
                                              ScriptCategory target) {
@@ -960,6 +948,7 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         out.append("name: ").append(yamlQuote(manifest.name())).append('\n');
         out.append("version: ").append(yamlQuote(manifest.version())).append('\n');
         out.append("author: ").append(yamlQuote(manifest.author())).append('\n');
+        out.append("category: ").append(yamlQuote(target.dirName())).append('\n');
         if (!manifest.description().isEmpty()) {
             out.append("description: ").append(yamlQuote(manifest.description())).append('\n');
         }
@@ -1147,8 +1136,7 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         String packageId = manifest.packageId();
         String name = manifest.name();
         Path root = macrosDir.toAbsolutePath().normalize();
-        Path categoryDir = root.resolve(category.dirName()).normalize();
-        Path targetFolder = categoryDir.resolve(packageId).normalize();
+        Path targetFolder = root.resolve(packageId).normalize();
         if (!targetFolder.startsWith(root)) {
             throw ApiError.forbidden("target folder escapes macros root");
         }
@@ -1164,7 +1152,7 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         Path oldFolderToReplace = replacing != null ? replacing.folder().toAbsolutePath().normalize()
                 : (Files.exists(targetFolder) ? targetFolder : null);
         try {
-            Files.createDirectories(categoryDir);
+            Files.createDirectories(root);
             if (oldFolderToReplace != null && Files.exists(oldFolderToReplace)) {
                 backupFolder = stagingDir.resolveSibling("backup-" + java.util.UUID.randomUUID());
                 Files.move(oldFolderToReplace, backupFolder);

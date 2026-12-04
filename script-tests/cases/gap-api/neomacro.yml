@@ -1,6 +1,7 @@
 name: gap-api
 version: 1.0.0
 author: neomacros
+category: event
 description: gap-api E2E-G case
 permissions: [fs]
 config:

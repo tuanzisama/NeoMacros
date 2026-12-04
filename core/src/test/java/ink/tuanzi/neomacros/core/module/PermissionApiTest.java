@@ -57,7 +57,7 @@ class PermissionApiTest {
     /** A loaded-module stand-in: manifest declarations, live view, content hash. */
     private LoadedModule owner(List<String> declared, PermissionView view, String hash) {
         MacroManifest manifest = new MacroManifest("a.perm_script", "perm_script", "1", "a", "", "", "", "", "",
-                declared, MacroConfig.EMPTY);
+                declared, MacroConfig.EMPTY, ScriptCategory.SERVICES);
         ScriptEntry entry = new ScriptEntry(ScriptCategory.SERVICES, Path.of("folder"),
                 manifest, Path.of("folder", "index.js"));
         LoadedModule module = new LoadedModule(entry, entry.entryFile(), null);

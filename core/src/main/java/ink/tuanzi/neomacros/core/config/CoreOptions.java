@@ -100,8 +100,8 @@ public final class CoreOptions implements ConfigSection {
 
     /**
      * Macros directory override; empty uses {@code config/neomacros/macros}
-     * (with its {@code keypress/event/services} category folders) next to the
-     * game's config folder.
+     * (one flat folder per script, named after its {@code package_id}) next
+     * to the game's config folder.
      */
     @Option(description = "Macros directory override")
     public String macrosDir = "";

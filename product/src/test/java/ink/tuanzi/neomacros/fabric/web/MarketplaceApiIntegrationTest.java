@@ -393,7 +393,7 @@ class MarketplaceApiIntegrationTest {
         assertTrue(preview.get("verified").getAsBoolean());
         assertEquals(hudV1Sha, preview.get("sha256").getAsString());
         assertEquals(3, preview.getAsJsonArray("files").size());
-        assertFalse(Files.exists(macrosRoot.resolve("services/tuanzi.coord_hud")),
+        assertFalse(Files.exists(macrosRoot.resolve("tuanzi.coord_hud")),
                 "code preview must never touch macros/");
 
         // 7. SHA-256 mismatch & manifest package_id mismatch are rejected (422)
@@ -402,16 +402,16 @@ class MarketplaceApiIntegrationTest {
         assertEquals(422, signed("POST", "/api/v1/marketplace/install",
                 jsonBytes(Map.of("sourceId", pubId, "scriptId", "evil.mismatched_manifest"))).statusCode());
 
-        // 8. Install v1.0.0 of tuanzi.coord_hud -> lands under macros/services/tuanzi.coord_hud,
+        // 8. Install v1.0.0 of tuanzi.coord_hud -> lands under macros/tuanzi.coord_hud,
         // requiresTrust == true, options.trust stays untouched
         HttpResponse<String> installV1 = signed("POST", "/api/v1/marketplace/install",
                 jsonBytes(Map.of("sourceId", pubId, "scriptId", "tuanzi.coord_hud", "version", "1.0.0")));
         assertEquals(200, installV1.statusCode(), installV1.body());
         JsonObject v1Result = JsonParser.parseString(installV1.body()).getAsJsonObject();
         assertTrue(v1Result.get("requiresTrust").getAsBoolean());
-        assertEquals("services/tuanzi.coord_hud", v1Result.getAsJsonObject("macro").get("id").getAsString());
+        assertEquals("tuanzi.coord_hud", v1Result.getAsJsonObject("macro").get("id").getAsString());
         assertTrue(options.trust.isEmpty(), "marketplace install must never silently grant trust");
-        assertTrue(Files.isRegularFile(macrosRoot.resolve("services/tuanzi.coord_hud/index.js")));
+        assertTrue(Files.isRegularFile(macrosRoot.resolve("tuanzi.coord_hud/index.js")));
 
         // 9. Installed endpoint detects available upgrade (1.0.0 -> 1.2.0)
         HttpResponse<String> installedResp = signed("GET", "/api/v1/marketplace/installed", new byte[0]);
@@ -420,7 +420,7 @@ class MarketplaceApiIntegrationTest {
         assertEquals(1, installedJson.get("updatableCount").getAsInt());
 
         // 10. Simulate user editing index.js locally -> update returns 409 local_modified
-        Files.writeString(macrosRoot.resolve("services/tuanzi.coord_hud/index.js"),
+        Files.writeString(macrosRoot.resolve("tuanzi.coord_hud/index.js"),
                 "export function startup() { neo.chat.log('local edit'); }\n");
         options.autoload = new LinkedHashMap<>(Map.of("coord_hud", false));
         config.save();
@@ -439,7 +439,7 @@ class MarketplaceApiIntegrationTest {
                 jsonBytes(Map.of("sourceId", pubId, "scriptId", "tuanzi.coord_hud",
                         "version", "1.2.0", "force", true)));
         assertEquals(200, forcedUpdate.statusCode(), forcedUpdate.body());
-        assertTrue(Files.readString(macrosRoot.resolve("services/tuanzi.coord_hud/index.js")).contains("v2"));
+        assertTrue(Files.readString(macrosRoot.resolve("tuanzi.coord_hud/index.js")).contains("v2"));
         assertFalse(options.autoload.get("coord_hud"), "updates must preserve persisted autoload preference");
 
         // 12. Install from private source whose tarball lives on cross-origin CDN -> Auth header NOT leaked
@@ -448,16 +448,16 @@ class MarketplaceApiIntegrationTest {
                 jsonBytes(Map.of("sourceId", privId, "scriptId", "corp.helper")));
         assertEquals(200, installPriv.statusCode(), installPriv.body());
         assertNull(cdnReceivedAuth.get(), "private source Authorization header must never leak cross-origin");
-        assertTrue(Files.isDirectory(macrosRoot.resolve("keypress/corp.helper")));
+        assertTrue(Files.isDirectory(macrosRoot.resolve("corp.helper")));
 
         // 13. Uninstall removes folder + provenance (and requires confirm:true)
         assertEquals(422, signed("POST", "/api/v1/marketplace/uninstall/corp.helper", new byte[0]).statusCode());
         assertEquals(204, signed("POST", "/api/v1/marketplace/uninstall/corp.helper",
                 jsonBytes(Map.of("confirm", true))).statusCode());
-        assertFalse(Files.exists(macrosRoot.resolve("keypress/corp.helper")));
+        assertFalse(Files.exists(macrosRoot.resolve("corp.helper")));
 
         // 14. Direct URL install detects unmanaged local package_conflict (409) and allows overwrite
-        Path unmanaged = macrosRoot.resolve("keypress/corp.helper");
+        Path unmanaged = macrosRoot.resolve("corp.helper");
         Files.createDirectories(unmanaged);
         Files.writeString(unmanaged.resolve("neomacro.yml"),
                 "package_id: corp.helper\nname: helper\nversion: 0.1.0\nauthor: corp\nconfig:\n  keypress: {}\n");

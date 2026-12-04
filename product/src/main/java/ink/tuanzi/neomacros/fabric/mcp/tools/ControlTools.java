@@ -77,7 +77,7 @@ public final class ControlTools {
     private McpTool startModule() {
         JsonObject properties = new JsonObject();
         properties.add("name", stringProperty(
-                "The script id as reported by list_modules (category/name)"));
+                "The script id as reported by list_modules (the package id, e.g. author.name)"));
         JsonObject schema = objectSchema(properties, "name");
         return new McpTool("start_module",
                 "Starts a script (loads it now; a disabled script becomes active for"
@@ -88,7 +88,7 @@ public final class ControlTools {
     private McpTool stopModule() {
         JsonObject properties = new JsonObject();
         properties.add("name", stringProperty(
-                "The script id as reported by list_modules (category/name)"));
+                "The script id as reported by list_modules (the package id, e.g. author.name)"));
         JsonObject schema = objectSchema(properties, "name");
         return new McpTool("stop_module",
                 "Stops a running script by unloading it (the saved autostart intent"

@@ -142,6 +142,16 @@ public final class TarGzPackageExtractor {
                     + "': " + e.getMessage(), e);
         }
 
+        // Declare the resolved type on disk: inject a missing top-level
+        // `category` field before hashing, so installed manifests match the
+        // flat-layout convention and local-modification detection stays
+        // exact (the recorded hashes cover the injected bytes).
+        String declaredManifestText = ink.tuanzi.neomacros.core.module.manifest.CategoryFolderMigrator
+                .ensureManifestCategory(manifestText, manifestName, category);
+        if (declaredManifestText != manifestText) {
+            validatedFiles.put(manifestName, declaredManifestText.getBytes(StandardCharsets.UTF_8));
+        }
+
         // Verify entry file exists inside the package.
         String entryPath = resolveEntryPath(manifest, validatedFiles);
         if (entryPath == null) {

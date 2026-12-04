@@ -289,7 +289,8 @@ public final class PackageIdMigrator {
         return PRETTY_GSON.toJson(out) + "\n";
     }
 
-    private static Path locatePrimaryManifest(Path folder) {
+    /** The highest-priority manifest file in {@code folder}, or null when none exists. */
+    static Path locatePrimaryManifest(Path folder) {
         for (String candidate : ManifestParser.PRIORITY) {
             Path file = folder.resolve(candidate);
             if (Files.isRegularFile(file)) {
@@ -299,8 +300,9 @@ public final class PackageIdMigrator {
         return null;
     }
 
+    /** Parses a manifest into a raw string-keyed document, or null when malformed. */
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> parseRawDocument(String text, String fileName) {
+    static Map<String, Object> parseRawDocument(String text, String fileName) {
         try {
             if (fileName.endsWith(".json")) {
                 JsonElement el = JsonParser.parseString(text);
@@ -363,7 +365,7 @@ public final class PackageIdMigrator {
     }
 
     /** Preserves trailing `# ...` YAML comments after a scalar value. */
-    private static String extractYamlInlineComment(String rest) {
+    static String extractYamlInlineComment(String rest) {
         boolean inSingle = false;
         boolean inDouble = false;
         for (int i = 0; i < rest.length(); i++) {
@@ -389,7 +391,7 @@ public final class PackageIdMigrator {
         return "";
     }
 
-    private static String yamlQuote(String value) {
+    static String yamlQuote(String value) {
         return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 }
