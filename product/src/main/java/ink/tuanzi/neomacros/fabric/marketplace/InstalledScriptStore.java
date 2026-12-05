@@ -78,6 +78,18 @@ public final class InstalledScriptStore {
         return true;
     }
 
+    /** A point-in-time copy of every record (the install transaction's rollback baseline). */
+    public synchronized Map<String, InstalledRecord> snapshot() {
+        return new LinkedHashMap<>(records);
+    }
+
+    /** Replaces every record with the snapshot and persists (an aborted transaction's restore). */
+    public synchronized void restore(Map<String, InstalledRecord> snapshot) {
+        records.clear();
+        records.putAll(snapshot);
+        save();
+    }
+
     /**
      * Compares files currently on disk in {@code macroFolder} against the
      * recorded {@code fileHashes}. Returns a sorted list of relative POSIX

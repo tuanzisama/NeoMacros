@@ -58,6 +58,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -269,7 +270,41 @@ public final class WebRuntime implements PanelBackend, GameRunner,
             events.broadcast("file:changed", Jsons.stringify(new FileChanged(
                     prefix.isEmpty() ? file : prefix + "/" + file, "disk")));
         }
+        reloadDependentsOf(folder);
         announceStructureChange();
+    }
+
+    /**
+     * A saved library never reloads itself (it does not run on its own); the
+     * loaded packages whose dependency closure contains the changed package
+     * reload so running scripts pick up the new code. Closures are computed
+     * with the core resolver per loaded package; a package whose closure is
+     * currently unresolved (a missing dependency) cannot name the change and
+     * keeps its load error instead.
+     */
+    private void reloadDependentsOf(Path folder) {
+        ownerOf(folder).ifPresent(changed -> {
+            String packageId = changed.packageId();
+            for (ScriptEntry entry : modules.discover()) {
+                if (entry.packageId().equals(packageId) || modules.loaded(entry.id()).isEmpty()) {
+                    continue;
+                }
+                boolean depends;
+                try {
+                    depends = ink.tuanzi.neomacros.core.module.DependencyResolver
+                            .closure(entry, id -> modules.discover().stream()
+                                    .filter(candidate -> candidate.packageId().equals(id))
+                                    .findFirst())
+                            .containsKey(packageId);
+                } catch (ScriptError e) {
+                    continue;
+                }
+                if (depends) {
+                    modules.reload(entry.id());
+                    broadcastState(entry);
+                }
+            }
+        });
     }
 
     /**
@@ -767,11 +802,13 @@ public final class WebRuntime implements PanelBackend, GameRunner,
      * suppressed (the caller announces by=web instead).
      */
     private LocatedError hotReload(ScriptEntry owner) {
-        return runScanSuppressing(owner.folder(), () -> {
-            LocatedError error = lastErrors.get(owner.id());
+        LocatedError error = runScanSuppressing(owner.folder(), () -> {
+            LocatedError current = lastErrors.get(owner.id());
             broadcastState(owner);
-            return error;
+            return current;
         });
+        reloadDependentsOf(owner.folder());
+        return error;
     }
 
     /**
@@ -1235,7 +1272,8 @@ public final class WebRuntime implements PanelBackend, GameRunner,
     private static ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro toLocalMacro(
             ScriptEntry entry) {
         return new ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro(
-                entry.id(), entry.packageId(), entry.manifest().name(), entry.folder());
+                entry.id(), entry.packageId(), entry.manifest().name(), entry.folder(),
+                entry.manifest());
     }
 
     @Override
@@ -1244,7 +1282,8 @@ public final class WebRuntime implements PanelBackend, GameRunner,
             MacroManifest manifest,
             boolean enabled,
             boolean isUpdate,
-            ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro replacing) {
+            ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro replacing,
+            Path backupDir) {
         String packageId = manifest.packageId();
         Path root = macrosDir.toAbsolutePath().normalize();
         Path targetFolder = root.resolve(packageId).normalize();
@@ -1265,14 +1304,20 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         try {
             Files.createDirectories(root);
             if (oldFolderToReplace != null && Files.exists(oldFolderToReplace)) {
-                backupFolder = stagingDir.resolveSibling("backup-" + java.util.UUID.randomUUID());
+                backupFolder = backupDir != null
+                        ? backupDir.resolve(packageId)
+                        : stagingDir.resolveSibling("backup-" + java.util.UUID.randomUUID());
+                Files.createDirectories(backupFolder.getParent());
                 Files.move(oldFolderToReplace, backupFolder);
             }
             if (Files.exists(targetFolder) && (oldFolderToReplace == null || !targetFolder.equals(oldFolderToReplace))) {
                 deleteTree(targetFolder);
             }
             Files.move(stagingDir, targetFolder);
-            if (backupFolder != null && Files.exists(backupFolder)) {
+            // The single-package commit drops its temporary backup right away;
+            // a transaction keeps it until every step has committed (the
+            // service deletes the shared backupDir on success).
+            if (backupFolder != null && backupDir == null && Files.exists(backupFolder)) {
                 deleteTree(backupFolder);
             }
         } catch (IOException e) {
@@ -1314,6 +1359,98 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         });
         events.broadcast("macros:changed", "{\"reason\":\"marketplace\"}");
         return view;
+    }
+
+    /** The panel view of one installed package, when present. */
+    @Override
+    public Optional<MacroView> viewOfPackage(String packageId) {
+        return modules.discover().stream()
+                .filter(entry -> entry.packageId().equals(packageId))
+                .findFirst()
+                .map(this::view);
+    }
+
+    /**
+     * An aborted transaction's second half: the replaced folders move back out
+     * of the shared backup and one suppressed watch scan re-discovers (and
+     * re-loads, where active) the restored packages.
+     */
+    @Override
+    public void restoreReplaced(Path backupDir, List<String> packageIds) {
+        Path root = macrosDir.toAbsolutePath().normalize();
+        List<Path> restored = new ArrayList<>();
+        for (String packageId : packageIds) {
+            Path backupFolder = backupDir.resolve(packageId);
+            Path target = root.resolve(packageId).normalize();
+            if (!target.startsWith(root) || !Files.exists(backupFolder) || Files.exists(target)) {
+                continue;
+            }
+            try {
+                Files.move(backupFolder, target);
+                restored.add(target);
+            } catch (IOException e) {
+                throw new ApiError(500, ApiError.INTERNAL,
+                        "cannot restore '" + packageId + "' from the install backup: " + e.getMessage());
+            }
+        }
+        if (restored.isEmpty()) {
+            return;
+        }
+        suppressDiskEvents.addAll(restored);
+        try {
+            modules.checkForChanges();
+        } finally {
+            suppressDiskEvents.removeAll(restored);
+        }
+        for (String packageId : packageIds) {
+            clearError(packageId);
+        }
+    }
+
+    /** One package's declared dependencies with their local status (the in-game deps command). */
+    public record ScriptDependencies(String packageId,
+                                     List<ink.tuanzi.neomacros.fabric.web.v1.MarketplaceDtos.MacroDependencyView> dependencies) {
+    }
+
+    /**
+     * The declared dependencies (code and services) of one package — macro id
+     * or package id — or of every package that declares any when
+     * {@code target} is null, each with its local status. Reads discovery;
+     * the caller runs it on the module worker.
+     */
+    public List<ScriptDependencies> dependencyStatuses(String target) {
+        List<ScriptEntry> entries = modules.discover();
+        Map<String, ScriptEntry> byPackage = new LinkedHashMap<>();
+        for (ScriptEntry entry : entries) {
+            byPackage.put(entry.packageId(), entry);
+        }
+        boolean all = target == null || target.isBlank();
+        List<ScriptEntry> owners = all
+                ? entries.stream()
+                        .sorted(java.util.Comparator.comparing(ScriptEntry::packageId))
+                        .toList()
+                : entries.stream()
+                        .filter(entry -> entry.id().equals(target) || entry.packageId().equals(target))
+                        .toList();
+        List<ScriptDependencies> out = new ArrayList<>();
+        for (ScriptEntry owner : owners) {
+            Map<String, MacroManifest.Dependency> declared = new TreeMap<>();
+            declared.putAll(owner.manifest().dependencies());
+            declared.putAll(owner.manifest().services());
+            if (declared.isEmpty()) {
+                continue;
+            }
+            List<ink.tuanzi.neomacros.fabric.web.v1.MarketplaceDtos.MacroDependencyView> views =
+                    new ArrayList<>();
+            for (Map.Entry<String, MacroManifest.Dependency> entry : declared.entrySet()) {
+                ScriptEntry found = byPackage.get(entry.getKey());
+                views.add(ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.dependencyStatus(
+                        entry.getKey(), entry.getValue().range(),
+                        found == null ? null : found.manifest().version()));
+            }
+            out.add(new ScriptDependencies(owner.packageId(), List.copyOf(views)));
+        }
+        return out;
     }
 
     // ---- migration ----------------------------------------------------------

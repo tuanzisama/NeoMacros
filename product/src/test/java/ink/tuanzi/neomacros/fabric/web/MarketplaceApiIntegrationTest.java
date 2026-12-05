@@ -42,6 +42,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -526,6 +527,354 @@ class MarketplaceApiIntegrationTest {
         assertTrue(Files.exists(macrosRoot.resolve("old.format/neomacro.yml")));
         assertFalse(Files.exists(macrosRoot.resolve("old.format/neomacro.json")));
         assertEquals(409, signed("POST", "/api/v1/macros/old.format/enable", new byte[0]).statusCode());
+    }
+
+    @Test
+    void dependencyPlanInstallRollbackInUseLocateValidateAndMacroDependencyEndpoints() throws Exception {
+        // ---- fixtures: a source with a dependency chain, plus a stranger source.
+        byte[] libTar = TarGzPackageExtractor.createTarGz(Map.of(
+                "neomacro.json", """
+                        {
+                          "package_id": "tuanzi.sample_lib",
+                          "name": "sample_lib",
+                          "version": "1.0.0",
+                          "author": "tuanzi",
+                          "engines": { "neomacros": ">=0.1.0" }
+                        }
+                        """.getBytes(StandardCharsets.UTF_8),
+                "index.js", "export function onLoad() {}\n".getBytes(StandardCharsets.UTF_8)));
+        String libSha = TarGzPackageExtractor.sha256Hex(libTar);
+
+        byte[] appTar = TarGzPackageExtractor.createTarGz(Map.of(
+                "neomacro.json", """
+                        {
+                          "package_id": "tuanzi.dep_app",
+                          "name": "dep_app",
+                          "version": "1.0.0",
+                          "author": "tuanzi",
+                          "dependencies": { "tuanzi.sample_lib": "^1.0.0" },
+                          "engines": { "neomacros": ">=0.1.0" }
+                        }
+                        """.getBytes(StandardCharsets.UTF_8),
+                "index.js", "export function onLoad() {}\n".getBytes(StandardCharsets.UTF_8)));
+        String appSha = TarGzPackageExtractor.sha256Hex(appTar);
+
+        byte[] heavyTar = TarGzPackageExtractor.createTarGz(Map.of(
+                "neomacro.json", """
+                        {
+                          "package_id": "tuanzi.heavy_pkg",
+                          "name": "heavy_pkg",
+                          "version": "1.0.0",
+                          "author": "tuanzi",
+                          "engines": { "neomacros": ">=99.0.0" }
+                        }
+                        """.getBytes(StandardCharsets.UTF_8),
+                "index.js", "export function onLoad() {}\n".getBytes(StandardCharsets.UTF_8)));
+        String heavySha = TarGzPackageExtractor.sha256Hex(heavyTar);
+
+        HttpServer depRemote = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 4);
+        String depIndexJson = """
+                {
+                  "schema": 1,
+                  "id": "deps-market",
+                  "name": "Deps Market",
+                  "scripts": [
+                    {
+                      "id": "tuanzi.dep_app",
+                      "title": "Dependent App",
+                      "author": "tuanzi",
+                      "versions": [{
+                        "version": "1.0.0",
+                        "downloadUrl": "packages/dep_app-1.0.0.tar.gz",
+                        "sha256": "%s",
+                        "size": %d,
+                        "dependencies": { "tuanzi.sample_lib": "^1.0.0" }
+                      }]
+                    },
+                    {
+                      "id": "tuanzi.sample_lib",
+                      "title": "Sample Lib",
+                      "author": "tuanzi",
+                      "versions": [{
+                        "version": "1.0.0",
+                        "downloadUrl": "packages/sample_lib-1.0.0.tar.gz",
+                        "sha256": "%s",
+                        "size": %d
+                      }]
+                    },
+                    {
+                      "id": "tuanzi.heavy_pkg",
+                      "title": "Heavy",
+                      "author": "tuanzi",
+                      "versions": [{
+                        "version": "1.0.0",
+                        "downloadUrl": "packages/heavy-1.0.0.tar.gz",
+                        "sha256": "%s",
+                        "size": %d
+                      }]
+                    }
+                  ]
+                }
+                """.formatted(appSha, appTar.length, libSha, libTar.length,
+                heavySha, heavyTar.length);
+        depRemote.createContext("/index.json", ex -> respondBytes(ex, 200, "application/json",
+                depIndexJson.getBytes(StandardCharsets.UTF_8)));
+        depRemote.createContext("/packages/dep_app-1.0.0.tar.gz",
+                ex -> respondBytes(ex, 200, "application/gzip", appTar));
+        depRemote.createContext("/packages/sample_lib-1.0.0.tar.gz",
+                ex -> respondBytes(ex, 200, "application/gzip", libTar));
+        depRemote.createContext("/packages/heavy-1.0.0.tar.gz",
+                ex -> respondBytes(ex, 200, "application/gzip", heavyTar));
+        depRemote.start();
+
+        String strangerUrl = null;
+        HttpServer strangerRemote = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 4);
+        String strangerIndexJson = """
+                {
+                  "schema": 1,
+                  "id": "stranger",
+                  "name": "Stranger Source",
+                  "scripts": [
+                    {
+                      "id": "tuanzi.sample_lib",
+                      "title": "Sample Lib (stranger)",
+                      "author": "tuanzi",
+                      "versions": [{
+                        "version": "1.0.0",
+                        "downloadUrl": "packages/sample_lib-1.0.0.tar.gz",
+                        "sha256": "%s",
+                        "size": %d
+                      }]
+                    }
+                  ]
+                }
+                """.formatted(libSha, libTar.length);
+        strangerRemote.createContext("/index.json", ex -> respondBytes(ex, 200, "application/json",
+                strangerIndexJson.getBytes(StandardCharsets.UTF_8)));
+        strangerRemote.createContext("/packages/sample_lib-1.0.0.tar.gz",
+                ex -> respondBytes(ex, 200, "application/gzip", libTar));
+        strangerRemote.start();
+        strangerUrl = "http://127.0.0.1:" + strangerRemote.getAddress().getPort() + "/index.json";
+
+        try {
+            // The builtin official source is repointed at the fixture server and
+            // re-enabled: index-declared dependencies carry no source url, so
+            // the planner resolves them from the official default — exactly the
+            // path this test exercises.
+            String depUrl = "http://127.0.0.1:" + depRemote.getAddress().getPort() + "/index.json";
+            sourceStore.update("official", "Deps Market", depUrl, true, null, null, null);
+            String sourceId = "official";
+
+            // 1. Resolve plans the dependency first, the root last.
+            HttpResponse<String> resolved = signed("POST", "/api/v1/marketplace/resolve",
+                    jsonBytes(Map.of("sourceId", sourceId, "scriptId", "tuanzi.dep_app")));
+            assertEquals(200, resolved.statusCode(), resolved.body());
+            JsonObject plan = JsonParser.parseString(resolved.body()).getAsJsonObject();
+            assertTrue(plan.get("ok").getAsBoolean());
+            String planId = plan.get("planId").getAsString();
+            var steps = plan.getAsJsonArray("steps");
+            assertEquals(2, steps.size());
+            assertEquals("tuanzi.sample_lib", steps.get(0).getAsJsonObject().get("packageId").getAsString());
+            assertEquals("tuanzi.dep_app", steps.get(1).getAsJsonObject().get("packageId").getAsString());
+
+            // 2. A collision at the root commit rolls the committed dependency back.
+            Path unmanaged = macrosRoot.resolve("tuanzi.dep_app");
+            Files.createDirectories(unmanaged);
+            Files.writeString(unmanaged.resolve("neomacro.json"), """
+                    {
+                      "package_id": "tuanzi.dep_app",
+                      "name": "dep_app",
+                      "version": "0.1.0",
+                      "author": "tuanzi"
+                    }
+                    """);
+            Files.writeString(unmanaged.resolve("index.js"), "export function onLoad() {}\n");
+            HttpResponse<String> rolledBack = signed("POST", "/api/v1/marketplace/install",
+                    jsonBytes(Map.of("planId", planId)));
+            assertEquals(409, rolledBack.statusCode(), rolledBack.body());
+            assertEquals("package_conflict",
+                    JsonParser.parseString(rolledBack.body()).getAsJsonObject().get("reason").getAsString());
+            assertFalse(Files.exists(macrosRoot.resolve("tuanzi.sample_lib")),
+                    "the transaction must roll back the dependency it already committed");
+
+            // 3. Clean slate: resolve again and install the whole plan.
+            deleteTree(unmanaged);
+            HttpResponse<String> resolvedAgain = signed("POST", "/api/v1/marketplace/resolve",
+                    jsonBytes(Map.of("sourceId", sourceId, "scriptId", "tuanzi.dep_app")));
+            String planId2 = JsonParser.parseString(resolvedAgain.body()).getAsJsonObject()
+                    .get("planId").getAsString();
+            HttpResponse<String> installed = signed("POST", "/api/v1/marketplace/install",
+                    jsonBytes(Map.of("planId", planId2)));
+            assertEquals(200, installed.statusCode(), installed.body());
+            JsonObject installBody = JsonParser.parseString(installed.body()).getAsJsonObject();
+            assertEquals("tuanzi.dep_app", installBody.getAsJsonObject("macro").get("id").getAsString());
+            assertEquals(1, installBody.getAsJsonArray("dependencies").size());
+            assertEquals("tuanzi.sample_lib", installBody.getAsJsonArray("dependencies").get(0)
+                    .getAsJsonObject().get("packageId").getAsString());
+            assertTrue(Files.isDirectory(macrosRoot.resolve("tuanzi.sample_lib")));
+            assertTrue(Files.isDirectory(macrosRoot.resolve("tuanzi.dep_app")));
+
+            // 4. Installed entries carry the dependents index.
+            HttpResponse<String> installedResp = signed("GET", "/api/v1/marketplace/installed", new byte[0]);
+            assertEquals(200, installedResp.statusCode());
+            var installedItems = JsonParser.parseString(installedResp.body()).getAsJsonObject()
+                    .getAsJsonArray("items");
+            JsonObject libItem = null;
+            for (var element : installedItems) {
+                JsonObject item = element.getAsJsonObject();
+                if (item.get("packageId").getAsString().equals("tuanzi.sample_lib")) {
+                    libItem = item;
+                }
+            }
+            assertNotNull(libItem, "the installed lib must be listed");
+            assertEquals(1, libItem.get("usedByCount").getAsInt());
+            assertEquals("tuanzi.dep_app", libItem.getAsJsonArray("dependents").get(0).getAsString());
+
+            // 5. Catalog entries expose the latest version's dependency count.
+            HttpResponse<String> catalogResp = signed("GET", "/api/v1/marketplace/catalog", new byte[0]);
+            assertEquals(200, catalogResp.statusCode());
+            int depCount = 0;
+            for (var element : JsonParser.parseString(catalogResp.body()).getAsJsonObject()
+                    .getAsJsonArray("items")) {
+                JsonObject item = element.getAsJsonObject();
+                if (item.get("id").getAsString().equals("tuanzi.dep_app")) {
+                    depCount = item.get("dependencyCount").getAsInt();
+                }
+            }
+            assertEquals(1, depCount);
+
+            // 6. Detail carries the dependency map on itself and each version.
+            HttpResponse<String> detailResp = signed("GET",
+                    "/api/v1/marketplace/scripts/" + sourceId + "/tuanzi.dep_app", new byte[0]);
+            assertEquals(200, detailResp.statusCode(), detailResp.body());
+            JsonObject detail = JsonParser.parseString(detailResp.body()).getAsJsonObject();
+            assertEquals("^1.0.0", detail.getAsJsonObject("dependencies")
+                    .get("tuanzi.sample_lib").getAsString());
+            assertEquals("^1.0.0", detail.getAsJsonArray("versions").get(0).getAsJsonObject()
+                    .getAsJsonObject("dependencies").get("tuanzi.sample_lib").getAsString());
+
+            // 7. The local package reports satisfied dependencies and an empty plan.
+            HttpResponse<String> depsResp = signed("GET",
+                    "/api/v1/macros/tuanzi.dep_app/dependencies", new byte[0]);
+            assertEquals(200, depsResp.statusCode(), depsResp.body());
+            var depList = JsonParser.parseString(depsResp.body()).getAsJsonObject()
+                    .getAsJsonArray("dependencies");
+            assertEquals(1, depList.size());
+            assertEquals("ok", depList.get(0).getAsJsonObject().get("status").getAsString());
+            assertEquals("1.0.0", depList.get(0).getAsJsonObject().get("installedVersion").getAsString());
+
+            HttpResponse<String> planResp = signed("POST",
+                    "/api/v1/macros/tuanzi.dep_app/dependencies/plan", new byte[0]);
+            assertEquals(200, planResp.statusCode(), planResp.body());
+            assertTrue(JsonParser.parseString(planResp.body()).getAsJsonObject()
+                    .get("ok").getAsBoolean());
+
+            // 8. Uninstalling a package in use needs force.
+            HttpResponse<String> inUse = signed("POST", "/api/v1/marketplace/uninstall/tuanzi.sample_lib",
+                    jsonBytes(Map.of("confirm", true)));
+            assertEquals(409, inUse.statusCode(), inUse.body());
+            JsonObject inUseBody = JsonParser.parseString(inUse.body()).getAsJsonObject();
+            assertEquals("in_use", inUseBody.get("reason").getAsString());
+            assertEquals("tuanzi.dep_app", inUseBody.getAsJsonArray("dependents").get(0).getAsString());
+            assertTrue(Files.exists(macrosRoot.resolve("tuanzi.sample_lib")),
+                    "an in_use refusal must leave the package installed");
+            assertEquals(204, signed("POST", "/api/v1/marketplace/uninstall/tuanzi.sample_lib",
+                    jsonBytes(Map.of("confirm", true, "force", true))).statusCode());
+
+            // 9. Locate finds the package across enabled sources.
+            HttpResponse<String> located = signed("GET",
+                    "/api/v1/marketplace/locate?id=tuanzi.dep_app", new byte[0]);
+            assertEquals(200, located.statusCode(), located.body());
+            assertEquals(sourceId, JsonParser.parseString(located.body()).getAsJsonObject()
+                    .get("sourceId").getAsString());
+            assertEquals(404, signed("GET", "/api/v1/marketplace/locate?id=ghost.none", new byte[0])
+                    .statusCode());
+
+            // 10. Field validation for the manifest dependency form.
+            HttpResponse<String> valid = signed("GET",
+                    "/api/v1/dependencies/validate?name=ok.name&version=*&url=https://mods.example/index.json",
+                    new byte[0]);
+            assertEquals(200, valid.statusCode());
+            assertTrue(JsonParser.parseString(valid.body()).getAsJsonObject().get("ok").getAsBoolean());
+            HttpResponse<String> invalid = signed("GET",
+                    "/api/v1/dependencies/validate?name=Bad&version=abc&url=http://evil.example/x",
+                    new byte[0]);
+            assertEquals(200, invalid.statusCode());
+            JsonObject invalidBody = JsonParser.parseString(invalid.body()).getAsJsonObject();
+            assertFalse(invalidBody.get("ok").getAsBoolean());
+            var problems = invalidBody.getAsJsonArray("problems");
+            assertTrue(problems.contains(new com.google.gson.JsonPrimitive("invalid_name")));
+            assertTrue(problems.contains(new com.google.gson.JsonPrimitive("invalid_version")));
+            assertTrue(problems.contains(new com.google.gson.JsonPrimitive("invalid_url")));
+
+            // 11. An engines range excluding this build is a 422 engines_unsatisfied.
+            HttpResponse<String> heavy = signed("POST", "/api/v1/marketplace/install",
+                    jsonBytes(Map.of("sourceId", sourceId, "scriptId", "tuanzi.heavy_pkg")));
+            assertEquals(422, heavy.statusCode(), heavy.body());
+            assertTrue(heavy.body().contains("engines_unsatisfied"), heavy.body());
+
+            // 12. A bogus plan id is plan_stale.
+            HttpResponse<String> stale = signed("POST", "/api/v1/marketplace/install",
+                    jsonBytes(Map.of("planId", "no-such-plan")));
+            assertEquals(409, stale.statusCode());
+            assertEquals("plan_stale",
+                    JsonParser.parseString(stale.body()).getAsJsonObject().get("reason").getAsString());
+
+            // 13. A local package whose dependency names a stranger source needs consent.
+            Path strangerApp = macrosRoot.resolve("tuanzi.stranger_app");
+            Files.createDirectories(strangerApp);
+            Files.writeString(strangerApp.resolve("neomacro.json"), """
+                    {
+                      "package_id": "tuanzi.stranger_app",
+                      "name": "stranger_app",
+                      "version": "1.0.0",
+                      "author": "tuanzi",
+                      "dependencies": {
+                        "tuanzi.sample_lib": { "version": "^1.0.0", "url": "%s" }
+                      }
+                    }
+                    """.formatted(strangerUrl));
+            Files.writeString(strangerApp.resolve("index.js"), "export function onLoad() {}\n");
+
+            HttpResponse<String> strangerPlan = signed("POST",
+                    "/api/v1/macros/tuanzi.stranger_app/dependencies/plan", new byte[0]);
+            assertEquals(200, strangerPlan.statusCode(), strangerPlan.body());
+            JsonObject strangerPlanBody = JsonParser.parseString(strangerPlan.body()).getAsJsonObject();
+            assertTrue(strangerPlanBody.get("ok").getAsBoolean());
+            String strangerPlanId = strangerPlanBody.get("planId").getAsString();
+            assertEquals(strangerUrl, strangerPlanBody.getAsJsonArray("newSources").get(0).getAsString());
+
+            HttpResponse<String> noConsent = signed("POST",
+                    "/api/v1/macros/tuanzi.stranger_app/dependencies/install",
+                    jsonBytes(Map.of("planId", strangerPlanId)));
+            assertEquals(409, noConsent.statusCode(), noConsent.body());
+            assertEquals("source_consent_required",
+                    JsonParser.parseString(noConsent.body()).getAsJsonObject().get("reason").getAsString());
+
+            HttpResponse<String> withConsent = signed("POST",
+                    "/api/v1/macros/tuanzi.stranger_app/dependencies/install",
+                    jsonBytes(Map.of("planId", strangerPlanId, "acceptSources", List.of(strangerUrl))));
+            assertEquals(200, withConsent.statusCode(), withConsent.body());
+            assertEquals(1, JsonParser.parseString(withConsent.body()).getAsJsonObject()
+                    .getAsJsonArray("installed").size());
+            assertTrue(Files.isDirectory(macrosRoot.resolve("tuanzi.sample_lib")),
+                    "the stranger-source dependency installed");
+        } finally {
+            depRemote.stop(0);
+            strangerRemote.stop(0);
+        }
+    }
+
+    /** Deletes a folder tree (test fixture cleanup). */
+    private static void deleteTree(Path folder) throws java.io.IOException {
+        try (var walk = Files.walk(folder)) {
+            walk.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (java.io.IOException ignored) {
+                }
+            });
+        }
     }
 
     private HttpResponse<String> signed(String method, String pathWithQuery, byte[] body) throws Exception {

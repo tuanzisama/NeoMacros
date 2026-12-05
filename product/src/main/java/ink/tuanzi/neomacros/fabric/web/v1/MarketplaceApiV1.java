@@ -132,12 +132,41 @@ public final class MarketplaceApiV1 {
         return requireService().listInstalled();
     }
 
+    @NmPost("/api/v1/marketplace/resolve")
+    @NmApi(tag = "marketplace", summary = "Resolve the dependency install plan of a marketplace"
+            + " entry or an installed package")
+    @NmError(status = 403, code = "forbidden", desc = "Marketplace is disabled in config")
+    @NmError(status = 422, code = "invalid_request", desc = "Provide sourceId+scriptId or packageId")
+    public ink.tuanzi.neomacros.fabric.marketplace.dependency.ResolvePlan resolve(
+            @NmBody MarketplaceResolveRequest request) {
+        return requireService().resolve(request);
+    }
+
+    @NmGet("/api/v1/marketplace/locate")
+    @NmApi(tag = "marketplace", summary = "Locate a package id across enabled sources"
+            + " (dependency detail links)")
+    @NmError(status = 403, code = "forbidden", desc = "Marketplace is disabled in config")
+    @NmError(status = 404, code = "not_found", desc = "No enabled source lists this package id")
+    public MarketplaceLocateResponse locate(
+            @NmParam("id") @NmDesc("The package id to find") String id) {
+        return requireService().locate(id);
+    }
+
     @NmPost("/api/v1/marketplace/install")
-    @NmApi(tag = "marketplace", summary = "Install or update a script from a configured marketplace source")
+    @NmApi(tag = "marketplace", summary = "Install or update a script from a configured marketplace"
+            + " source, or replay a resolved plan with planId")
     @NmError(status = 404, code = "not_found", desc = "Unknown source, script, or version")
-    @NmError(status = 409, code = "conflict",
-            desc = "Existing macro conflict (reason=package_conflict) or local edits detected (reason=local_modified)")
-    @NmError(status = 422, code = "invalid_request", desc = "Invalid archive, SHA-256 mismatch, or invalid manifest")
+    @NmError(status = 409, code = "conflict | local_modified | package_conflict | plan_stale"
+            + " | source_consent_required",
+            desc = "conflict/local_modified/package_conflict: existing macro conflicts."
+                    + " plan_stale: the planId is unknown, expired, or the installed versions"
+                    + " changed since it was resolved. source_consent_required: the plan needs"
+                    + " a source the user has not accepted (send acceptSources)")
+    @NmError(status = 422, code = "invalid_request | engines_unsatisfied",
+            desc = "invalid_request: invalid archive, SHA-256 mismatch, or invalid manifest."
+                    + " engines_unsatisfied: the manifest's engines.neomacros range excludes"
+                    + " this mod build")
+    @NmError(status = 502, code = "source_unavailable", desc = "The source could not be read")
     @NmError(status = 504, code = "game_thread_timeout", desc = "Module worker did not answer within 5 seconds")
     public MarketplaceInstallResponse install(@NmBody MarketplaceInstallRequest request,
                                               ApiContext context) throws IOException {
@@ -150,10 +179,19 @@ public final class MarketplaceApiV1 {
     }
 
     @NmPost("/api/v1/marketplace/install-url")
-    @NmApi(tag = "marketplace", summary = "Install a script directly from a .tar.gz download URL")
-    @NmError(status = 409, code = "conflict",
-            desc = "Existing macro conflict (reason=package_conflict)")
-    @NmError(status = 422, code = "invalid_request", desc = "Invalid URL, archive, SHA-256 mismatch, or manifest")
+    @NmApi(tag = "marketplace", summary = "Install a script directly from a .tar.gz download URL;"
+            + " the archive manifest's dependencies are planned with the same planner")
+    @NmError(status = 409, code = "conflict | local_modified | package_conflict | plan_stale"
+            + " | source_consent_required",
+            desc = "conflict/local_modified/package_conflict: existing macro conflicts."
+                    + " plan_stale: the planId is unknown or expired."
+                    + " source_consent_required: the plan needs a source the user has not accepted")
+    @NmError(status = 422, code = "invalid_request | engines_unsatisfied | not_found"
+            + " | version_unsatisfied | source_unavailable | dependency_conflict | too_many",
+            desc = "invalid_request: invalid URL, archive, SHA-256 mismatch, or manifest."
+                    + " engines_unsatisfied: engines.neomacros excludes this mod build."
+                    + " The remaining codes are dependency-plan problems from the archive manifest")
+    @NmError(status = 502, code = "download_failed", desc = "The archive could not be downloaded")
     @NmError(status = 504, code = "game_thread_timeout", desc = "Module worker did not answer within 5 seconds")
     public MarketplaceInstallResponse installFromUrl(@NmBody MarketplaceInstallUrlRequest request,
                                                      ApiContext context) throws IOException {
@@ -166,17 +204,83 @@ public final class MarketplaceApiV1 {
     }
 
     @NmPost("/api/v1/marketplace/uninstall/{packageId}")
-    @NmApi(tag = "marketplace", summary = "Uninstall a marketplace script (removes folder, persisted state, and provenance)")
+    @NmApi(tag = "marketplace", summary = "Uninstall a marketplace script (removes folder, persisted"
+            + " state, and provenance)")
     @NmError(status = 404, code = "not_found", desc = "Unknown installed macro")
+    @NmError(status = 409, code = "in_use",
+            desc = "in_use: other installed packages still declare this one (the body lists"
+                    + " dependents[]; send force:true to uninstall anyway)")
     @NmError(status = 422, code = "invalid_request", desc = "Body must be {\"confirm\":true}")
     @NmError(status = 504, code = "game_thread_timeout", desc = "Module worker did not answer within 5 seconds")
     public void uninstall(
             @NmParam("packageId") @NmDesc("The canonical script package_id") String packageId,
-            ApiContext context) {
-        if (!confirmed(context)) {
+            ApiContext context) throws IOException {
+        Boolean force = confirmed(context);
+        if (force == null) {
             throw ApiError.unprocessable("uninstall needs a body of {\"confirm\":true}");
         }
-        requireService().uninstall(packageId);
+        try {
+            requireService().uninstall(packageId, force);
+        } catch (MarketplaceService.ConflictException conflict) {
+            respondConflict(context, conflict);
+        }
+    }
+
+    @NmGet("/api/v1/macros/{id+}/dependencies")
+    @NmApi(tag = "macros", summary = "The declared dependencies of one local package with their"
+            + " local status (ok, missing, unsatisfied, unknown)")
+    @NmError(status = 404, code = "not_found", desc = "Unknown macro")
+    @NmError(status = 504, code = "game_thread_timeout", desc = "Module worker did not answer within 5 seconds")
+    public MacroDependenciesResponse macroDependencies(
+            @NmParam("id") @NmDesc("The macro id or package id") String id) {
+        return requireService().macroDependencies(id);
+    }
+
+    @NmPost("/api/v1/macros/{id+}/dependencies/plan")
+    @NmApi(tag = "macros", summary = "Resolve an install plan for the missing dependencies of one"
+            + " local package")
+    @NmError(status = 403, code = "forbidden", desc = "Marketplace is disabled in config")
+    @NmError(status = 404, code = "not_found", desc = "Unknown macro")
+    @NmError(status = 504, code = "game_thread_timeout", desc = "Module worker did not answer within 5 seconds")
+    public ink.tuanzi.neomacros.fabric.marketplace.dependency.ResolvePlan dependencyPlan(
+            @NmParam("id") @NmDesc("The macro id or package id") String id) {
+        return requireService().planLocalDependencies(id);
+    }
+
+    @NmPost("/api/v1/macros/{id+}/dependencies/install")
+    @NmApi(tag = "macros", summary = "Install the dependencies of one local package from a resolved"
+            + " plan (the package itself is not reinstalled)")
+    @NmError(status = 403, code = "forbidden", desc = "Marketplace is disabled in config")
+    @NmError(status = 404, code = "not_found", desc = "Unknown macro")
+    @NmError(status = 409, code = "local_modified | package_conflict | plan_stale"
+            + " | source_consent_required",
+            desc = "plan_stale: the planId is unknown, expired, or the installed versions"
+                    + " changed. source_consent_required: send acceptSources for the plan's"
+                    + " new sources. The remaining reasons are per-package commit conflicts")
+    @NmError(status = 422, code = "invalid_request | engines_unsatisfied",
+            desc = "invalid_request: planId is required or an archive is invalid."
+                    + " engines_unsatisfied: a dependency excludes this mod build")
+    @NmError(status = 504, code = "game_thread_timeout", desc = "Module worker did not answer within 5 seconds")
+    public MarketplaceDependencyInstallResponse dependencyInstall(
+            @NmParam("id") @NmDesc("The macro id or package id") String id,
+            @NmBody MarketplaceDependencyInstallRequest request,
+            ApiContext context) throws IOException {
+        try {
+            return requireService().installDependencyPlan(id, request);
+        } catch (MarketplaceService.ConflictException conflict) {
+            respondConflict(context, conflict);
+            return null;
+        }
+    }
+
+    @NmGet("/api/v1/dependencies/validate")
+    @NmApi(tag = "dependencies", summary = "Validate one dependency declaration"
+            + " (manifest editor form)")
+    public MarketplaceDependencyValidation validate(
+            @NmParam("name") @NmDesc("The dependency package id") String name,
+            @NmParam("version") @NmDesc("The version range") String version,
+            @NmParam("url") @NmDesc("Optional marketplace index URL") String url) {
+        return MarketplaceService.validateDependencyFields(name, version, url);
     }
 
     private MarketplaceService requireService() {
@@ -199,22 +303,37 @@ public final class MarketplaceApiV1 {
             files.add(f);
         }
         body.add("modifiedFiles", files);
+        if (!conflict.dependents().isEmpty()) {
+            JsonArray dependents = new JsonArray();
+            for (String dependent : conflict.dependents()) {
+                dependents.add(dependent);
+            }
+            body.add("dependents", dependents);
+        }
         ApiContext.respond(context.exchange(), 409, "application/json; charset=utf-8",
                 Jsons.stringify(body).getBytes(StandardCharsets.UTF_8));
         context.markHandled();
     }
 
-    private static boolean confirmed(ApiContext context) {
+    /**
+     * The uninstall body: {@code {"confirm":true,"force":true}}. Null when the
+     * body is missing or not confirming (422 upstream); the force flag only
+     * counts alongside a confirm.
+     */
+    private static Boolean confirmed(ApiContext context) {
         String text = new String(context.body(), StandardCharsets.UTF_8);
         if (text.isBlank()) {
-            return false;
+            return null;
         }
         try {
             var json = Jsons.parse(text);
-            return json.isJsonObject()
-                    && Boolean.TRUE.equals(Jsons.plain(json.getAsJsonObject().get("confirm")));
+            if (!json.isJsonObject()
+                    || !Boolean.TRUE.equals(Jsons.plain(json.getAsJsonObject().get("confirm")))) {
+                return null;
+            }
+            return Boolean.TRUE.equals(Jsons.plain(json.getAsJsonObject().get("force")));
         } catch (IllegalArgumentException e) {
-            return false;
+            return null;
         }
     }
 }

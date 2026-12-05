@@ -25,6 +25,9 @@ public final class MarketplaceSettings {
     @Option(description = "Maximum file entries inside one script archive", min = 10, max = 2000)
     public int maxArchiveEntries = 200;
 
+    /** How many packages one dependency install may touch at once. */
+    public int maxDependencyCount = 32;
+
     /**
      * Whether non-loopback plain {@code http://} marketplace sources and
      * download URLs are permitted (loopback {@code 127.0.0.1}/{@code localhost}

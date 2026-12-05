@@ -70,7 +70,9 @@ public final class MarketplaceDtos {
             String sha256,
             long size,
             String compatibility,
-            String compatibilityReason) {
+            String compatibilityReason,
+            @NmDesc("Direct dependencies of this version (package id to version range)")
+            Map<String, String> dependencies) {
     }
 
     public record MarketplaceCatalogItem(
@@ -99,7 +101,8 @@ public final class MarketplaceDtos {
             @NmNullable String installedMacroId,
             @NmNullable String installedSourceId,
             boolean updateAvailable,
-            boolean locallyModified) {
+            boolean locallyModified,
+            @NmDesc("How many packages the latest version depends on") int dependencyCount) {
     }
 
     public record MarketplaceSourceStatus(
@@ -146,7 +149,9 @@ public final class MarketplaceDtos {
             @NmNullable String installedSourceId,
             boolean updateAvailable,
             boolean locallyModified,
-            List<String> modifiedFiles) {
+            List<String> modifiedFiles,
+            @NmDesc("Direct dependencies of the latest version (package id to version range)")
+            Map<String, String> dependencies) {
     }
 
     public record MarketplacePreviewFile(
@@ -179,7 +184,10 @@ public final class MarketplaceDtos {
             List<String> modifiedFiles,
             long installedAt,
             long updatedAt,
-            @NmNullable String directUrl) {
+            @NmNullable String directUrl,
+            @NmDesc("Local packages that declare this one as a dependency or service")
+            List<String> dependents,
+            @NmDesc("How many local packages use this one") int usedByCount) {
     }
 
     public record MarketplaceInstalledResponse(
@@ -188,9 +196,15 @@ public final class MarketplaceDtos {
     }
 
     public record MarketplaceInstallRequest(
-            String sourceId,
-            String scriptId,
+            @NmNullable String sourceId,
+            @NmNullable String scriptId,
             @NmNullable String version,
+            @NmDesc("Install from a previously resolved plan instead of sourceId+scriptId")
+            @NmNullable String planId,
+            @NmDesc("Install the plan's dependencies too (defaults to true)")
+            @NmNullable Boolean installDependencies,
+            @NmDesc("Source URLs from the plan's newSources the user accepted")
+            @NmNullable List<String> acceptSources,
             @NmDesc("Enable macro after fresh install (defaults to true; updates preserve current state)")
             @NmNullable Boolean enabled,
             @NmDesc("Force update even when local modifications were detected")
@@ -202,14 +216,66 @@ public final class MarketplaceDtos {
     public record MarketplaceInstallUrlRequest(
             @NmDesc("Direct .tar.gz download URL") String url,
             @NmDesc("Optional expected SHA-256 hex digest") @NmNullable String sha256,
+            @NmDesc("Install the archive manifest's dependencies from a previously resolved plan")
+            @NmNullable String planId,
+            @NmDesc("Install the plan's dependencies too (defaults to true)")
+            @NmNullable Boolean installDependencies,
+            @NmDesc("Source URLs from the plan's newSources the user accepted")
+            @NmNullable List<String> acceptSources,
             @NmNullable Boolean enabled,
             @NmNullable Boolean overwrite) {
     }
 
     public record MarketplaceInstallResponse(
-            MacroView macro,
-            MarketplaceInstalledItem record,
+            @NmNullable MacroView macro,
+            @NmNullable MarketplaceInstalledItem record,
             @NmDesc("True when the package declares permissions that still require in-game trust")
-            boolean requiresTrust) {
+            boolean requiresTrust,
+            @NmDesc("Provenance records of the dependencies installed by this request")
+            List<MarketplaceInstalledItem> dependencies,
+            @NmDesc("The dependency plan that can be confirmed later (direct-URL installs)")
+            @NmNullable String planId) {
+    }
+
+    public record MarketplaceResolveRequest(
+            @NmDesc("The source to plan against (with scriptId)") @NmNullable String sourceId,
+            @NmDesc("The script package_id to plan (with sourceId)") @NmNullable String scriptId,
+            @NmDesc("Optional version to pin (defaults to latest)") @NmNullable String version,
+            @NmDesc("Plan the missing dependencies of an installed package") @NmNullable String packageId) {
+    }
+
+    public record MarketplaceLocateResponse(
+            String sourceId,
+            String sourceName,
+            String scriptId) {
+    }
+
+    public record MacroDependencyView(
+            String name,
+            String range,
+            @NmDesc("ok, missing, unsatisfied, or unknown") String status,
+            @NmNullable String installedVersion) {
+    }
+
+    public record MacroDependenciesResponse(
+            String packageId,
+            List<MacroDependencyView> dependencies) {
+    }
+
+    public record MarketplaceDependencyInstallRequest(
+            @NmDesc("The planId from a dependencies/plan call") String planId,
+            @NmDesc("Source URLs from the plan's newSources the user accepted")
+            @NmNullable List<String> acceptSources,
+            @NmDesc("Replace dependency packages even when locally modified")
+            @NmNullable Boolean force) {
+    }
+
+    public record MarketplaceDependencyInstallResponse(
+            List<MarketplaceInstalledItem> installed) {
+    }
+
+    public record MarketplaceDependencyValidation(
+            boolean ok,
+            List<String> problems) {
     }
 }

@@ -9,7 +9,9 @@ import ink.tuanzi.neomacros.core.module.manifest.MacroManifest;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -58,7 +60,18 @@ public final class MarketplaceIndex {
             String downloadUrl,
             String sha256,
             long size,
-            List<PreviewFile> previewFiles) {
+            List<PreviewFile> previewFiles,
+            /** The version's direct code dependencies ({@code <id> -> <range>}). */
+            Map<String, String> dependencies,
+            /** The version's declared service dependencies. */
+            Map<String, String> services) {
+
+        /** The dependencies that feed the install planner (code + services, ranges only). */
+        public Map<String, String> allDependencies() {
+            Map<String, String> out = new java.util.LinkedHashMap<>(dependencies);
+            services.forEach(out::putIfAbsent);
+            return out;
+        }
     }
 
     /**
@@ -84,6 +97,7 @@ public final class MarketplaceIndex {
             Double rating,
             String updatedAt,
             String latestVersion,
+            List<String> keywords,
             List<VersionItem> versions) {
 
         /** Returns the version matching {@code version}, or the latest version when null/blank. */
@@ -215,6 +229,37 @@ public final class MarketplaceIndex {
         return new Capabilities(search.isEmpty() ? null : search, script.isEmpty() ? null : script);
     }
 
+    /**
+     * Tolerant dependency map: npm short form ({@code "id": "^1.0.0"}) and
+     * long form ({@code "id": {"version": "^1.0.0", "url": …}}); a wrong shape
+     * warns and drops the field (the planner falls back to unpacking the
+     * archive's manifest).
+     */
+    private static Map<String, String> parseDependencyMap(JsonElement el, Consumer<String> warn) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (el == null || !el.isJsonObject()) {
+            return out;
+        }
+        for (Map.Entry<String, JsonElement> entry : el.getAsJsonObject().entrySet()) {
+            String id = entry.getKey();
+            JsonElement value = entry.getValue();
+            if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
+                out.put(id, value.getAsString());
+            } else if (value.isJsonObject()) {
+                JsonObject longForm = value.getAsJsonObject();
+                JsonElement version = longForm.get("version");
+                if (version != null && version.isJsonPrimitive()) {
+                    out.put(id, version.getAsString());
+                } else {
+                    warn(warn, "dependency '" + id + "' has no version range; ignoring");
+                }
+            } else {
+                warn(warn, "dependency '" + id + "' has an unsupported shape; ignoring");
+            }
+        }
+        return out;
+    }
+
     private static ScriptItem parseScriptObject(JsonObject obj, URI baseUri, Consumer<String> warn) {
         String id = stringOr(obj, "id", "");
         if (!MacroManifest.isValidPackageId(id)) {
@@ -226,6 +271,7 @@ public final class MarketplaceIndex {
         String title = stringOr(obj, "title", id.substring(id.indexOf('.') + 1));
         String summary = stringOr(obj, "summary", "");
         List<String> tags = stringList(obj.get("tags"), true);
+        List<String> keywords = stringList(obj.get("keywords"), true);
         String license = stringOr(obj, "license", "");
         String homepage = resolveHttpUrl(baseUri, stringOr(obj, "homepage", ""));
         String supportURL = resolveHttpUrl(baseUri, stringOr(obj, "supportURL", ""));
@@ -264,7 +310,7 @@ public final class MarketplaceIndex {
         return new ScriptItem(
                 id, title, summary, author, category, tags, license,
                 homepage, supportURL, icon, readmeUrl, readme, downloads, rating,
-                updatedAt, latest, List.copyOf(versions));
+                updatedAt, latest, List.copyOf(keywords), List.copyOf(versions));
     }
 
     private static VersionItem parseVersion(JsonObject obj, URI baseUri, String scriptId,
@@ -290,6 +336,9 @@ public final class MarketplaceIndex {
         List<String> permissions = stringList(obj.get("permissions"), true);
         long size = Math.max(0L, longOr(obj, "size", 0L));
 
+        Map<String, String> dependencies = parseDependencyMap(obj.get("dependencies"), warn);
+        Map<String, String> services = parseDependencyMap(obj.get("services"), warn);
+
         List<PreviewFile> previews = new ArrayList<>();
         JsonElement prevEl = obj.get("previewFiles");
         if (prevEl != null && prevEl.isJsonArray()) {
@@ -305,7 +354,7 @@ public final class MarketplaceIndex {
             }
         }
         return new VersionItem(version, releasedAt, changelog, minModVersion,
-                mcVersions, permissions, downloadUrl, sha256, size, List.copyOf(previews));
+                mcVersions, permissions, downloadUrl, sha256, size, List.copyOf(previews), dependencies, services);
     }
 
     /** Strips optional {@code sha256:} prefix and lowercases. */

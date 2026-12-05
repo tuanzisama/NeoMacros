@@ -1183,6 +1183,44 @@ public final class NeoMacrosFabric implements ClientModInitializer {
                                         feedbackText(ctx, describePackages()));
                                 return Command.SINGLE_SUCCESS;
                             }))
+                    .then(literal("deps")
+                            .executes(ctx -> {
+                                feedbackText(ctx, Msg.dim(UiText.tr("neomacros.cmd.deps.help")));
+                                return Command.SINGLE_SUCCESS;
+                            })
+                            .then(literal("list")
+                                    .executes(ctx -> {
+                                        // Statuses read discovery (a folder walk); the
+                                        // worker takes it.
+                                        ModuleWorker.execute(() ->
+                                                feedbackText(ctx, describeDependencies(null)));
+                                        return Command.SINGLE_SUCCESS;
+                                    })
+                                    .then(argument("script", StringArgumentType.string())
+                                            .suggests(SUGGEST_ANY)
+                                            .executes(ctx -> {
+                                                String target = string(ctx, "script");
+                                                ModuleWorker.execute(() ->
+                                                        feedbackText(ctx, describeDependencies(target)));
+                                                return Command.SINGLE_SUCCESS;
+                                            })))
+                            .then(literal("install")
+                                    .then(argument("script", StringArgumentType.string())
+                                            .suggests(SUGGEST_ANY)
+                                            .executes(ctx -> {
+                                                depsInstall(ctx, string(ctx, "script"), false, false);
+                                                return Command.SINGLE_SUCCESS;
+                                            })
+                                            .then(literal("confirm")
+                                                    .executes(ctx -> {
+                                                        depsInstall(ctx, string(ctx, "script"), true, false);
+                                                        return Command.SINGLE_SUCCESS;
+                                                    })
+                                                    .then(literal("sources")
+                                                            .executes(ctx -> {
+                                                                depsInstall(ctx, string(ctx, "script"), true, true);
+                                                                return Command.SINGLE_SUCCESS;
+                                                            }))))))
                     .then(literal("migrate")
                             .then(argument("script", StringArgumentType.string())
                                     .suggests(SUGGEST_ANY)
@@ -1636,6 +1674,102 @@ public final class NeoMacrosFabric implements ClientModInitializer {
                 result.notes().forEach(note -> feedbackText(ctx, "  - " + Msg.dim(note)));
             } catch (ink.tuanzi.neomacros.fabric.web.http.ApiError e) {
                 feedbackText(ctx, UiText.tr("neomacros.cmd.migrate_failed",
+                        Msg.name(id), Msg.err(e.getMessage())));
+            }
+        });
+    }
+
+    /**
+     * Lists each package's declared dependencies with their local status —
+     * every package that declares any, or just {@code target}. Runs on the
+     * module worker (discovery is a folder walk).
+     */
+    private static String describeDependencies(String target) {
+        var groups = webRuntime.dependencyStatuses(target);
+        if (groups.isEmpty()) {
+            return Msg.dim(UiText.tr("neomacros.cmd.deps.none"));
+        }
+        var lines = new java.util.ArrayList<String>();
+        for (var group : groups) {
+            lines.add(Msg.name(group.packageId()));
+            for (var dep : group.dependencies()) {
+                String status = switch (dep.status()) {
+                    case "ok" -> Msg.ok(UiText.tr("neomacros.cmd.deps.status_ok"));
+                    case "missing" -> Msg.err(UiText.tr("neomacros.cmd.deps.status_missing"));
+                    case "unsatisfied" -> Msg.err(UiText.tr("neomacros.cmd.deps.status_unsatisfied"));
+                    default -> Msg.dim(UiText.tr("neomacros.cmd.deps.status_unknown"));
+                };
+                lines.add("  " + Msg.name(dep.name()) + " " + Msg.dim(dep.range()) + "  " + status
+                        + (dep.installedVersion() == null ? ""
+                        : "  " + Msg.dim(dep.installedVersion())));
+            }
+        }
+        return String.join("\n", lines);
+    }
+
+    /**
+     * {@code /neomacros deps install <script> [confirm [sources]]}: prints the
+     * dependency plan, then — with {@code confirm} — runs it through the same
+     * resolve → transaction path the panel uses (the package itself is not
+     * reinstalled). Plans that touch new sources need {@code confirm sources}.
+     * Network and install run on the module worker.
+     */
+    private static void depsInstall(
+            CommandContext<net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource> ctx,
+            String target, boolean confirm, boolean acceptSources) {
+        ModuleWorker.execute(() -> {
+            Optional<ScriptEntry> resolved = resolveScript(target);
+            if (resolved.isEmpty()) {
+                feedback(ctx, "neomacros.cmd.unknown_script", Msg.name(target));
+                return;
+            }
+            String id = resolved.get().id();
+            if (marketplaceService == null) {
+                feedbackText(ctx, UiText.tr("neomacros.cmd.deps.unavailable"));
+                return;
+            }
+            try {
+                var plan = marketplaceService.planLocalDependencies(id);
+                if (!plan.ok()) {
+                    for (var problem : plan.problems()) {
+                        feedbackText(ctx, UiText.tr("neomacros.cmd.deps.problem",
+                                Msg.err(problem.code()), Msg.name(problem.packageId()),
+                                problem.message()));
+                    }
+                    return;
+                }
+                if (!confirm) {
+                    feedbackText(ctx, UiText.tr("neomacros.cmd.deps.plan", Msg.name(id)));
+                    for (var step : plan.steps()) {
+                        feedbackText(ctx, UiText.tr("neomacros.cmd.deps.step", step.action(),
+                                Msg.name(step.packageId()),
+                                step.version() == null ? "-" : step.version()));
+                    }
+                    if (!plan.newSources().isEmpty()) {
+                        feedbackText(ctx, UiText.tr("neomacros.cmd.deps.new_sources",
+                                String.join(", ", plan.newSources())));
+                    }
+                    feedbackText(ctx, "  " + UiText.tr("neomacros.cmd.deps.confirm_hint", id));
+                    return;
+                }
+                if (!plan.newSources().isEmpty() && !acceptSources) {
+                    feedbackText(ctx, UiText.tr("neomacros.cmd.deps.sources_required",
+                            String.join(", ", plan.newSources())));
+                    return;
+                }
+                var result = marketplaceService.installDependencyPlan(id,
+                        new ink.tuanzi.neomacros.fabric.web.v1.MarketplaceDtos
+                                .MarketplaceDependencyInstallRequest(
+                                plan.planId(), acceptSources ? plan.newSources() : null, true));
+                feedback(ctx, "neomacros.cmd.deps.installed",
+                        Msg.num(result.installed().size()), Msg.name(id));
+                // The package now finds its dependencies: bring it back up.
+                if (modules.loaded(id).isPresent() || activation.isActive(id)) {
+                    modules.reload(id);
+                }
+            } catch (ink.tuanzi.neomacros.fabric.web.http.ApiError
+                     | ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.ConflictException e) {
+                feedbackText(ctx, UiText.tr("neomacros.cmd.deps.failed",
                         Msg.name(id), Msg.err(e.getMessage())));
             }
         });
