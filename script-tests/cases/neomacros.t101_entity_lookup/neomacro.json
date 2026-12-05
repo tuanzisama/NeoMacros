@@ -1,0 +1,8 @@
+{
+  "package_id": "neomacros.t101_entity_lookup",
+  "name": "t101_entity_lookup",
+  "version": "1.0.0",
+  "author": "neomacros",
+  "description": "World/entity/player lane observe case (needs a real world session)",
+  "lifecycle": "always"
+}

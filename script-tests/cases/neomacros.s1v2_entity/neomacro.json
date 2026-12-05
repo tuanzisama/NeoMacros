@@ -1,0 +1,8 @@
+{
+  "package_id": "neomacros.s1v2_entity",
+  "name": "s1v2_entity",
+  "version": "1.0.0",
+  "author": "neomacros",
+  "description": "s1v2-entity E2E-G case",
+  "lifecycle": "world"
+}

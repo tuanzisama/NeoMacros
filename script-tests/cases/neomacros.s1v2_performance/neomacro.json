@@ -1,0 +1,8 @@
+{
+  "package_id": "neomacros.s1v2_performance",
+  "name": "s1v2_performance",
+  "version": "1.0.0",
+  "author": "neomacros",
+  "description": "s1v2-performance E2E-G case",
+  "lifecycle": "world"
+}

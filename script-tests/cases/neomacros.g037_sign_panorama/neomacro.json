@@ -1,0 +1,8 @@
+{
+  "package_id": "neomacros.g037_sign_panorama",
+  "name": "g037_sign_panorama",
+  "version": "1.0.0",
+  "author": "neomacros",
+  "description": "G-037 sign editor write face and panorama capture case",
+  "lifecycle": "world"
+}

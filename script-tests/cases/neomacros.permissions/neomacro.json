@@ -1,0 +1,11 @@
+{
+  "package_id": "neomacros.permissions",
+  "name": "permissions",
+  "version": "1.0.0",
+  "author": "neomacros",
+  "description": "runtime permission request E2E case (manual: answer the dialog)",
+  "lifecycle": "world",
+  "permissions": [
+    "fs"
+  ]
+}

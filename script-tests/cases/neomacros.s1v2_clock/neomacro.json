@@ -1,0 +1,8 @@
+{
+  "package_id": "neomacros.s1v2_clock",
+  "name": "s1v2_clock",
+  "version": "1.0.0",
+  "author": "neomacros",
+  "description": "s1v2-clock E2E-G case",
+  "lifecycle": "world"
+}

@@ -1,0 +1,8 @@
+{
+  "package_id": "neomacros.t602_inventory_events",
+  "name": "t602_inventory_events",
+  "version": "1.0.0",
+  "author": "neomacros",
+  "description": "Inventory click/drop/sync/pickup event family observe case (needs a real world session)",
+  "lifecycle": "always"
+}

@@ -1,9 +1,0 @@
-name: g037-sign-panorama
-version: 1.0.0
-author: neomacros
-category: event
-description: G-037 sign editor write face and panorama capture case
-permissions: []
-config:
-  event:
-    on: [game:start]

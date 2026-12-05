@@ -1,0 +1,8 @@
+{
+  "package_id": "neomacros.s1v2_java",
+  "name": "s1v2_java",
+  "version": "1.0.0",
+  "author": "neomacros",
+  "description": "s1v2-java E2E-G case",
+  "lifecycle": "world"
+}

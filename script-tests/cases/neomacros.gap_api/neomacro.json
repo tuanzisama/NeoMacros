@@ -1,0 +1,11 @@
+{
+  "package_id": "neomacros.gap_api",
+  "name": "gap_api",
+  "version": "1.0.0",
+  "author": "neomacros",
+  "description": "gap-api E2E-G case",
+  "lifecycle": "world",
+  "permissions": [
+    "fs"
+  ]
+}

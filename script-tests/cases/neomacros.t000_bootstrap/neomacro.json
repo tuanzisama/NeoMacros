@@ -1,0 +1,8 @@
+{
+  "package_id": "neomacros.t000_bootstrap",
+  "name": "t000_bootstrap",
+  "version": "1.0.0",
+  "author": "neomacros",
+  "description": "Bootstrap smoke case (manual procedure, see the file header)",
+  "lifecycle": "always"
+}

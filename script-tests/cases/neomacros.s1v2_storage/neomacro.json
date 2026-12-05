@@ -1,0 +1,8 @@
+{
+  "package_id": "neomacros.s1v2_storage",
+  "name": "s1v2_storage",
+  "version": "1.0.0",
+  "author": "neomacros",
+  "description": "s1v2-storage E2E-G case",
+  "lifecycle": "world"
+}

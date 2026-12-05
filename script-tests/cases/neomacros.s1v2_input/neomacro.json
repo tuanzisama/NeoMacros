@@ -1,0 +1,8 @@
+{
+  "package_id": "neomacros.s1v2_input",
+  "name": "s1v2_input",
+  "version": "1.0.0",
+  "author": "neomacros",
+  "description": "s1v2-input E2E-G case",
+  "lifecycle": "world"
+}

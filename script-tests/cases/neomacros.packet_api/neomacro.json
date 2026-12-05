@@ -1,0 +1,12 @@
+{
+  "package_id": "neomacros.packet_api",
+  "name": "packet_api",
+  "version": "1.0.0",
+  "author": "neomacros",
+  "description": "packet-api E2E-G case (G-031)",
+  "lifecycle": "world",
+  "permissions": [
+    "java",
+    "packet"
+  ]
+}

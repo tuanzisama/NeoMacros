@@ -1,0 +1,8 @@
+{
+  "package_id": "neomacros.api2_smoke",
+  "name": "api2_smoke",
+  "version": "1.0.0",
+  "author": "neomacros",
+  "description": "S1v2 api2 smoke case (classes, threads, player surface)",
+  "lifecycle": "world"
+}
