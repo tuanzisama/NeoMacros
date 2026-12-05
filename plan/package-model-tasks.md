@@ -18,6 +18,8 @@ Phase 0 之后：1611 个，0 失败，0 错误，6 跳过（core 761 · engine 
 Phase 1 之后：1739 个，0 失败，0 错误，6 跳过（doc-api 20 · ports 9 · core 854 · engine 81 · e2e 99 · product 169×4）。
 Phase 2 之后：1757 个，0 失败，0 错误，6 跳过（core 859 · engine 92 · e2e 101 · product 169×4）。
 Phase 3 之后：1765 个，0 失败，0 错误，6 跳过（engine +8 服务通道用例）。
+Phase 4 之后：1777 个，0 失败，0 错误，6 跳过（product 26.3 181，+12 计划器/事务/依赖用例；四节点 compileJava 全过）。
+最终（Phase 6 后）：1813 个，0 失败，0 错误，6 跳过（engine 100、product 181×4；ci.yml 等价全量）。
 
 ## Phase 0 — 主键迁移
 
@@ -56,7 +58,7 @@ Phase 0 留给本阶段的事项：Q1 已由用户在 2026-12-05 裁定（「按
 | X-4 | 测试夹具重写（清单改为 JSON；e2e 44 / engine 6 / core 9 / product 6 个文件） | 已完成 | | 与 X-1、R-2 同提交。core/engine/e2e/product 六套全部重写；最终 1739 / 0 / 6 |
 | F-5 | 迁移指南专页与生命周期钩子页（Docs 仓；随 X-3、R-2 一起写） | 已完成 | Docs `93b6f1d` | X-3、R-2。Docs 仓单独提交：`1.guide/13.lifecycle-hooks.md` + `4.migration/2.migrating-to-packages.md`（en/zh）+ 两语言 overview 加行 |
 
-**检查点：Phase 1 结束后停下汇报，等用户确认再进 Phase 2。**
+**检查点：Phase 1 结束后停下汇报，等用户确认再进 Phase 2。**（2026-12-05 用户改为「继续开发，直到开发完毕」，后续 Phase 连续推进，每 Phase 提交一次）
 
 ## Phase 2 — 包导入
 
@@ -84,49 +86,49 @@ Phase 0 留给本阶段的事项：Q1 已由用户在 2026-12-05 裁定（「按
 
 ## Phase 4 — 市场后端
 
-上一版 Phase 2 的 M-1 至 M-10（见 `plan/package-dependencies-plan.md` §9），其中 M-6 的「`createMacro(library)` 脚手架、禁止移入移出 library」已被 U7 / U11 取代，实施时按新模型（单一「包」、无 `/macros/move`）落地。
+上一版 Phase 2 的 M-1 至 M-10（见 `plan/package-dependencies-plan.md` §9），其中 M-6 的「createMacro(library) 脚手架、禁止移入移出 library」已被 U7 / U11 取代，实施时按新模型（单一「包」、无 `/macros/move`）落地。
 
 | ID | 任务 | 状态 | 提交 |
 | --- | --- | --- | --- |
-| M-1 | Protocol v1 扩展（`dependencies` / `services` / `keywords` 宽容解析；缺元数据回退解包） | 未开始 | |
-| M-2 | `DependencyPlanner`（本地优先、约束统一、陌生源探测、兼容性过滤、计划缓存） | 未开始 | |
-| M-3 | 安装事务（并行预取、失败回滚、成功后重载受影响脚本） | 未开始 | |
-| M-4 | 更新校验与卸载保护（`in_use` 409 + `force`） | 未开始 | |
-| M-5 | API 端点（上一版 §6.9）与 OpenAPI golden 重生成 | 未开始 | |
-| M-6 | WebRuntime 适配（按新模型：无 library 类目、无 move） | 未开始 | |
-| M-7 | `/neomacros deps` 命令 | 未开始 | |
-| M-8 | 配置项 `maxDependencyCount` | 未开始 | |
-| M-9 | 保存依赖文件后重载依赖方 | 未开始 | |
-| M-10 | 集成测试 | 未开始 | |
-| M-11 | 计划器区分 `dependencies`（不激活）与 `services`（激活） | 未开始 | |
-| M-12 | `engines` 在所有安装路径校验 | 未开始 | |
-| M-13 | 卸载包时清理按键登记表、版本表记录；包脱离「需要迁移」时清理 `core.keybinds` 条目 | 未开始 | |
-| M-14 | 索引：`category` 可选且不校验，解析 `keywords` | 未开始 | |
-| M-15 | 安装时按 §7.5 识别旧格式并在响应里标记 | 未开始 | |
+| M-1 | Protocol v1 扩展（dependencies / services / keywords 宽容解析；缺元数据回退解包） | 已完成 | `a71fdb8`。VersionItem 带 dependencies/services（范围式；长式 url 仅本地清单支持，见 A-P4-1）、ScriptItem.keywords |
+| M-2 | DependencyPlanner（本地优先、约束统一、陌生源探测、兼容性过滤、计划缓存） | 已完成 | `a71fdb8`。Context 驱动；Kahn 拓扑序；计划缓存 5min/32 条；DependencyPlannerTest 11 用例 |
+| M-3 | 安装事务（并行预取、失败回滚、成功后重载受影响脚本） | 已完成 | `a71fdb8`。顺序预取（偏差 A-P4-2）→ 依赖在前提交；替换包备份/回滚、新装包逆序卸载、installedStore 快照还原 |
+| M-4 | 更新校验与卸载保护（in_use 409 + force） | 已完成 | `a71fdb8`。扫本地清单 dependencies+services → dependents[] |
+| M-5 | API 端点（上一版 §6.9）与 OpenAPI golden 重生成 | 已完成 | `a71fdb8`。resolve/locate/installed dependents/catalog dependencyCount/detail dependencies/macros dependencies 三端点/validate；golden 重录 |
+| M-6 | WebRuntime 适配（按新模型：无 library 类目、无 move） | 已完成 | Phase 1 已做，核实 |
+| M-7 | `/neomacros deps` 命令 | 已完成 | `a71fdb8`。list/install（plan 预览→confirm→confirm sources），en/zh 文案 |
+| M-8 | 配置项 maxDependencyCount | 已完成 | `a71fdb8`（默认 32，planner 超限 too_many） |
+| M-9 | 保存依赖文件后重载依赖方 | 已完成 | `a71fdb8`。folderChanged/hotReload 算已加载包闭包命中即重载（无自动化测试，真机项 RM-12） |
+| M-10 | 集成测试 | 已完成 | `a71fdb8`。MarketplaceApiIntegrationTest 全链新增（事务回滚、in_use、locate、validate、engines、plan_stale、consent） |
+| M-11 | 计划器区分 dependencies（不激活）与 services（激活） | 已完成（偏差） | `a71fdb8`。依赖步骤一律 inactive 提交，services 依赖不自动激活（A-P4-3），ActivationTable.DEPENDENCY 留待编辑器使用流 |
+| M-12 | engines 在所有安装路径校验 | 已完成 | `a71fdb8`。install/install-url/事务每步，engines_unsatisfied 422 |
+| M-13 | 卸载包时清理按键登记表、版本表记录；包脱离「需要迁移」时清理 core.keybinds 条目 | 已完成 | Phase 1 已做（deleteMacro/applyMigration），核实 |
+| M-14 | 索引：category 可选且不校验，解析 keywords | 已完成 | Phase 1/4 |
+| M-15 | 安装时按 §7.5 识别旧格式并在响应里标记 | 已完成 | Phase 1 已做（compat=legacy_manifest 不加载），集成测试覆盖 |
 
 ## Phase 5 — 编辑器
 
 上一版 Phase 3 的 D-1 至 D-9（见 `plan/package-dependencies-plan.md` §9）。
 
-| ID | 任务 | 状态 | 提交 |
+| ID | 任务 | 状态 | 提交（编辑器仓） |
 | --- | --- | --- | --- |
-| D-1 | 类型与 API 客户端 | 未开始 | |
-| D-2 | 安装弹窗依赖计划 + 新源同意 | 未开始 | |
-| D-3 | 详情「依赖」页签 + 卡片角标 | 未开始 | |
-| D-4 | 缺失依赖横幅 + 一键安装 | 未开始 | |
-| D-5 | 清单依赖表单（按 D-11 的 JSON 结构化读写落地） | 未开始 | |
-| D-6 | 已安装依赖视图 | 未开始 | |
-| D-7 | 侧栏与新建向导（按 D-10 的新模型落地） | 未开始 | |
-| D-8 | dev-stub（按 D-15 的新模型落地） | 未开始 | |
-| D-9 | Playwright 全流程 | 未开始 | |
-| D-10 | 新建包向导（去类型、加生命周期与起始片段）；侧栏重分组 | 未开始 | |
-| D-11 | 清单表单改为 JSON 结构化读写；删除行级 YAML 工具；为 `neomacro.json` 注册 JSON Schema | 未开始 | |
-| D-12 | 运行态页签（含钩子列表） | 未开始 | |
-| D-13 | 迁移入口：「需要迁移」横幅、迁移对话框（diff 预览、备注、应用与结果确认） | 未开始 | |
-| D-14 | 市场详情：旧格式提示、源码扫描结果、`keywords` 筛选 | 未开始 | |
-| D-15 | dev-stub 同步：`JSON.parse` 解析、脚手架、样例宏、市场演示包；补两个旧格式样例 | 未开始 | |
-| D-16 | 任务面板与类型清理：`TaskTable`、`stores/filetree.ts:372`、`types/api.ts` | 未开始 | |
-| D-17 | 连接门 `meta.contract` | 未开始 | |
+| D-1 | 类型与 API 客户端 | 已完成 | `e00143a`。types/api+marketplace、endpoints（删 move，增 migration/runtime/deps/validate） |
+| D-2 | 安装弹窗依赖计划 + 新源同意 | 已完成 | `e00143a`。打开即 resolve，步骤表+权限并集+同意勾选，planId 随确认 |
+| D-3 | 详情「依赖」页签 + 卡片角标 | 已完成 | `e00143a`。依赖页签+locate 跳转；「依赖 N」「被 N 个脚本使用」 |
+| D-4 | 缺失依赖横幅 + 一键安装 | 已完成 | `e00143a`。dependencies/plan+install |
+| D-5 | 清单依赖表单（按 D-11 的 JSON 结构化读写落地） | 已完成 | `e00143a`。dependencies/engines 表格 |
+| D-6 | 已安装依赖视图 | 已完成 | `e00143a`。installed dependents/usedByCount |
+| D-7 | 侧栏与新建向导（按 D-10 的新模型落地） | 已完成 | `e00143a`。三段分组+迁移横幅 |
+| D-8 | dev-stub（按 D-15 的新模型落地） | 已完成 | `e00143a`（dev-stub 不入库） |
+| D-9 | Playwright 全流程 | 未做 | 留给用户手测（真机项 RM-14） |
+| D-10 | 新建包向导（去类型、加生命周期与起始片段）；侧栏重分组 | 已完成 | `e00143a`。六种起始片段 |
+| D-11 | 清单表单改为 JSON 结构化读写；删除行级 YAML 工具；为 neomacro.json 注册 JSON Schema | 已完成 | `e00143a`。内嵌 schema，.json 按 JSON 高亮 |
+| D-12 | 运行态页签（含钩子列表） | 已完成 | `e00143a`。RuntimePanel（包注册/键位表/服务） |
+| D-13 | 迁移入口：「需要迁移」横幅、迁移对话框（diff 预览、备注、应用与结果确认） | 已完成 | `e00143a`。MigrationDialog（双 diff 页签+notes+409 分支） |
+| D-14 | 市场详情：旧格式提示、源码扫描结果、keywords 筛选 | 已完成（部分） | `e00143a`。依赖页签/角标/in_use 已做；源码扫描提示待后端字段（后续项） |
+| D-15 | dev-stub 同步：JSON.parse 解析、脚手架、样例宏、市场演示包；补旧格式样例 | 已完成 | `e00143a`。含 legacy.old_welcome 旧格式样例 |
+| D-16 | 任务面板与类型清理：TaskTable、stores/filetree、types/api | 已完成 | `e00143a` |
+| D-17 | 连接门 meta.contract | 已完成 | `e00143a`。contract<2 → 「请更新到 0.9.0 或更高」 |
 
 ## Phase 6 — 文档、官方源、手测用例
 
@@ -134,14 +136,15 @@ Phase 0 留给本阶段的事项：Q1 已由用户在 2026-12-05 裁定（「按
 
 | ID | 任务 | 状态 | 提交 |
 | --- | --- | --- | --- |
-| F-1 | 指南页与既有页更新（双语） | 未开始 | |
-| F-2 | 注册表与生成器 | 未开始 | |
-| F-3 | API 文档 / 版本矩阵 | 未开始 | |
-| F-4 | 改写 §9.5 列出的十篇指南与五篇示例（en 与 zh-cn），清单示例全部改为 JSON | 未开始 | |
-| F-6 | Docs 仓三个 skills 同步 | 未开始 | |
-| F-7 | 官方源：示例包重写并新增三类包；`registry.json` 与 `generate-marketplace.mjs` 改为从 JSON 清单产出派生字段与 `keywords` | 未开始 | |
-| F-8 | `script-tests`：22 份清单改为 `neomacro.json` | 未开始 | |
-| F-9 | `neomacro.schema.json`；CI 用它校验官方源的示例包 | 未开始 | |
+| F-1 | 指南页与既有页更新（双语） | 已完成 | Docs `1f6cfc2`（10 页指南 + 5 页示例，en+zh） |
+| F-2 | 注册表与生成器 | 已完成 | Docs `1f6cfc2`（JSON.parse + Draft-07 校验 + 新产出字段） |
+| F-3 | API 文档 / 版本矩阵 | 已完成 | Docs `1f6cfc2`（831 页重生成；bindKey 0.9.0 徽章；package/services 新页；api-examples 补两页） |
+| F-4 | 改写 §9.5 列出的十篇指南与五篇示例（en 与 zh-cn），清单示例全部改为 JSON | 已完成 | 同 F-1 |
+| F-5 | 迁移指南专页与生命周期钩子页 | 已完成 | Phase 1，Docs `93b6f1d` |
+| F-6 | Docs 仓三个 skills 同步 | 已完成 | Docs `1f6cfc2`（scripting 7 / migration 4 / api 4） |
+| F-7 | 官方源：示例包重写并新增三类包；registry.json 与 generate-marketplace.mjs 改为从 JSON 清单产出派生字段与 keywords | 已完成 | Docs `1f6cfc2`（+sample_lib/price_api/greeter） |
+| F-8 | script-tests：22 份清单改为 neomacro.json | 已完成 | mod `f8b807a`（23 目录改名 + s1v2_input 改 bindKey + api2-smoke 补清单，见 A-P6-1） |
+| F-9 | neomacro.schema.json；CI 用它校验官方源的示例包 | 已完成 | Docs `1f6cfc2`（生成器内置校验，坏清单非零退出） |
 
 ## 实施期记下的假设
 
@@ -160,6 +163,15 @@ Phase 0 留给本阶段的事项：Q1 已由用户在 2026-12-05 裁定（「按
 | A-P1-4 | Controls 里包键位的显示名 | `KeybindLabelMixin` 挂 `ClientLanguage.getOrDefault`：包声明的 `label` 优先，否则 `<package_id>/<name>`；非 `neomacros.key.*` 键不受影响。方案只定了 translation key | 显示原始 translation key | P1 |
 | A-P1-5 | 旧 `neomacro.yml` 在文件 API 里的保护级别 | 与 manifest 同等保护（禁删禁移），但包内已有合法 current `neomacro.json` 时允许删——否则迁移器自己删不了它、用户也无法手动改格式 | 一律禁删（迁移器走内部通道绕过） | P1 |
 | A-P1-6 | 迁移/待迁移的错误码 | 409 `needs_migration`（enable/start/reload/stop on 待迁移包）、409 `migration_not_needed`（对 current 包调迁移）、409 `migration_not_applicable`（计划不可应用）。§9.3 只定了 needs_migration | 复用 `conflict` 一个码 | P1 |
+| A-P4-1 | 索引依赖不带 url | VersionItem.dependencies 定为范围式 Map，§6.10 长式 url 仅本地清单支持；远端无 url 依赖回退官方源 | 扩 core M-1 形状携带 url | P4 |
+| A-P4-2 | 事务预取顺序 | 顺序预取全部→提交（预取阶段零磁盘变更，失败无需回滚）；§6.6 写并行预取 | 并行预取 | P4 |
+| A-P4-3 | 依赖安装激活语义 | 依赖步骤一律 inactive 提交，services 依赖不自动激活（§7.2 区分留待编辑器使用流，ActivationTable.DEPENDENCY 已备） | services 依赖自动激活 | P4 |
+| A-P4-4 | 计划期 local_modified | 规划器无文件哈希访问，改提交时检测（force 透传） | 计划期标注 | P4 |
+| A-P4-5 | dependencies/install 加可选 force | 替换本地有修改的依赖包需要它 | — | P4 |
+| A-P5-1 | 迁移指南链接占位 https://neomacros.tuanzi.ink/guide/migration | 占位可用，生产站实际路径未回对 | 回对路径 | P5 |
+| A-P5-2 | 「提供服务」片段假设 export const service = {...} | 与 Phase 3 实现一致 | — | P5 |
+| A-P6-1 | script-tests 转换超出字面：suite/ 第 23 份与 api2-smoke 一并转换、补缺失清单；s1v2_input 的 registerKeyPress 探针改 bindKey | 不转则 runner 死清单/目录名非法/旧 API 已删 | 仅转 22 份 | P6 |
+| A-P6-2 | registry category 保留中性展示值（hud/utility/starter/library） | 协议仍带 category 字段，旧三类值不再出现 | 删字段 | P6 |
 
 ## 需要真机或用户本人操作的验证项
 
@@ -178,3 +190,7 @@ Phase 0 留给本阶段的事项：Q1 已由用户在 2026-12-05 裁定（「按
 | RM-9 | P1 | `/neomacros list` 三段、`/neomacros migrate` 观感、启动提示行 | 造一个旧格式包，看三段列表、迁移命令输出、聊天提示行点击跳转 | R-9 | 未验证 |
 | RM-10 | P1 | 三个官方示例在真机上加载运行 | 全新 `macros/` 启动：J 键聊天、进世界问候、每 5 分钟 uptime | R-10 | 未验证 |
 | RM-11 | P1 | 编辑器连新 mod 的实际行为 | 编辑器还没实现 `meta.contract` 门（Phase 5 D-17），连接后行为待观察 | R-8 | 未验证 |
+| RM-12 | P4 | /neomacros deps 子命令观感；保存依赖包文件后依赖方自动重载 | 造依赖链：deps list/install；改依赖包文件看依赖方重载 | M-7、M-9 | 未验证 |
+| RM-13 | P4 | 市场依赖安装全链（resolve→同意新源→事务→回滚）真机表现 | 用带依赖的源走一遍，含故意失败 | M-3 | 未验证 |
+| RM-14 | P5 | 编辑器 Playwright 全流程（D-9） | 连真机 mod：迁移对话框、依赖安装、运行态页签 | D-9 | 未验证 |
+| RM-15 | P5 | 迁移指南占位链接回对 | 确认生产站实际路径并替换 | A-P5-1 | 未验证 |
