@@ -271,7 +271,7 @@ public final class ApiV1 {
     @NmPost("/api/v1/macros")
     @NmApi(tag = "macros", summary = "Create a macro scaffold (manifest + entry template)")
     @NmError(status = 409, code = "conflict",
-            desc = "A macro with this name or package_id already exists")
+            desc = "A macro with this package_id already exists (the bare name may repeat across authors)")
     @NmError(status = 422, code = "invalid_request",
             desc = "The category, author, or name is invalid")
     @NmError(status = 504, code = "game_thread_timeout",

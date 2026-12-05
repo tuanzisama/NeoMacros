@@ -43,7 +43,7 @@ public final class PermissionRequests {
      * {@code description} is the script's manifest description (may be
      * empty), shown in the prompt UI.
      */
-    public record PermissionRequest(String id, String scriptName, String contentHash,
+    public record PermissionRequest(String id, String packageId, String contentHash,
                                     List<String> capabilities, List<String> declared,
                                     boolean awaited, String description) {
     }
@@ -91,14 +91,14 @@ public final class PermissionRequests {
      * do not pile up duplicate dialogs; awaited requests of that script are
      * left untouched. A session-denied hash submits nothing.
      */
-    public synchronized void submitLoad(String scriptName, String contentHash,
+    public synchronized void submitLoad(String packageId, String contentHash,
                                         String description, List<String> declared) {
         if (trustManager.isSessionDenied(contentHash)) {
             return;
         }
         for (var iterator = pending.values().iterator(); iterator.hasNext(); ) {
             Pending entry = iterator.next();
-            if (!entry.request().awaited() && entry.request().scriptName().equals(scriptName)) {
+            if (!entry.request().awaited() && entry.request().packageId().equals(packageId)) {
                 iterator.remove();
                 queue.remove(entry.request().id());
                 if (entry.request().id().equals(showing)) {
@@ -109,18 +109,18 @@ public final class PermissionRequests {
             }
         }
         enqueue(new Pending(new PermissionRequest(
-                java.util.UUID.randomUUID().toString(), scriptName, contentHash,
+                java.util.UUID.randomUUID().toString(), packageId, contentHash,
                 List.of(), List.copyOf(declared), false, description), null));
     }
 
     /**
      * Applies the player's decision to a target: an exact pending request id
-     * (one entry) or a script name (every pending entry of that script). A
-     * grant is script-wide — trust persists per content hash and every
-     * sibling entry of the script settles true, queued or not. A deny
+     * (one entry) or a package id (every pending entry of that package). A
+     * grant is package-wide — trust persists per content hash and every
+     * sibling entry of the package settles true, queued or not. A deny
      * remembers the refusal for this session and settles the matched
      * entries false. An ignore settles them false and remembers nothing.
-     * Returns the script name whose decisions were settled, or null when
+     * Returns the package id whose decisions were settled, or null when
      * nothing matched (unknown or already-settled target).
      */
     public synchronized String respond(String target, Decision decision) {
@@ -133,14 +133,14 @@ public final class PermissionRequests {
                 // by the same decision, wherever they sit in the queue.
                 for (Pending entry : pending.values()) {
                     if (entry != byId
-                            && entry.request().scriptName().equals(byId.request().scriptName())) {
+                            && entry.request().packageId().equals(byId.request().packageId())) {
                         matches.add(entry);
                     }
                 }
             }
         } else {
             for (Pending entry : pending.values()) {
-                if (entry.request().scriptName().equals(target)) {
+                if (entry.request().packageId().equals(target)) {
                     matches.add(entry);
                 }
             }
@@ -173,14 +173,14 @@ public final class PermissionRequests {
             settle(entry, granted);
         }
         drain();
-        return matches.get(0).request().scriptName();
+        return matches.get(0).request().packageId();
     }
 
     /** Cancels every pending decision of one script (its unload): all settle false. */
-    public synchronized void cancelFor(String scriptName) {
+    public synchronized void cancelFor(String packageId) {
         for (var iterator = pending.values().iterator(); iterator.hasNext(); ) {
             Pending entry = iterator.next();
-            if (entry.request().scriptName().equals(scriptName)) {
+            if (entry.request().packageId().equals(packageId)) {
                 iterator.remove();
                 queue.remove(entry.request().id());
                 if (entry.request().id().equals(showing)) {
@@ -243,7 +243,7 @@ public final class PermissionRequests {
         if (request.awaited() == awaited) {
             return request;
         }
-        return new PermissionRequest(request.id(), request.scriptName(), request.contentHash(),
+        return new PermissionRequest(request.id(), request.packageId(), request.contentHash(),
                 request.capabilities(), request.declared(), awaited, request.description());
     }
 }

@@ -1,6 +1,7 @@
 package ink.tuanzi.neomacros.e2e;
 
 import ink.tuanzi.neomacros.e2e.harness.E2ERuntime;
+import ink.tuanzi.neomacros.e2e.harness.ScriptFixtures;
 import ink.tuanzi.neomacros.e2e.harness.TestBridge;
 import ink.tuanzi.neomacros.port.model.LightData;
 import ink.tuanzi.neomacros.port.model.Pos3d;
@@ -26,19 +27,7 @@ class WorldGapScenariosTest {
 
     /** Writes one flat event-type script folder (manifest + index.js). */
     private static void fixture(Path scriptsDir, String name, String source) throws Exception {
-        String stem = name.endsWith(".js") ? name.substring(0, name.length() - 3) : name;
-        Path folder = scriptsDir.resolve(stem);
-        Files.createDirectories(folder);
-        Files.writeString(folder.resolve("neomacro.yml"), String.join("\n",
-                "name: " + stem,
-                "version: 1.0.0",
-                "author: e2e",
-                "category: event",
-                "config:",
-                "  event:",
-                "    on: [game:start]",
-                ""));
-        Files.writeString(folder.resolve("index.js"), source + "\nexport function startup() {}\n");
+    ScriptFixtures.write(scriptsDir, name, source);
     }
 
     /** Polls the bridge until the scenario report lands or the deadline passes. */

@@ -17,34 +17,29 @@ import java.nio.file.Path;
  */
 public record ScriptEntry(ScriptCategory category, Path folder, MacroManifest manifest, Path entryFile) {
 
-    /** The script identity (the manifest name). */
-    public String name() {
-        return manifest.name();
-    }
-
     /** The globally unique package identity ({@code <author>.<name>}). */
     public String packageId() {
         return manifest.packageId();
     }
 
-    /** The canonical panel/path id (the {@code <package_id>} itself). */
+    /** The runtime key of this script: the {@code <package_id>} itself. */
     public String id() {
         return manifest.packageId();
     }
 
-    /** The module metadata: manifest fields with the category-default lifecycle applied. */
+    /** The module metadata with the category-default lifecycle applied. */
     public ScriptMeta meta() {
-        return new ScriptMeta(manifest.name(), manifest.version(),
+        return new ScriptMeta(manifest.packageId(), manifest.name(), manifest.version(),
                 manifest.lifecycleOr(category), manifest.permissions());
     }
 
     /**
-     * The effective key binding: the central keymapping table wins (including
-     * an empty-string entry, which is a persisted unbind), otherwise the
-     * manifest's suggested {@code config.keypress.key_code}.
+     * The effective key binding: the central keymapping table (keyed by
+     * package id) wins (including an empty-string entry, which is a persisted
+     * unbind), otherwise the manifest's suggested {@code config.keypress.key_code}.
      */
     public String effectiveKey(java.util.Map<String, String> overrides) {
-        return overrides.getOrDefault(manifest.name(),
+        return overrides.getOrDefault(packageId(),
                 manifest.configOrEmpty().keypress() == null
                         ? "" : manifest.configOrEmpty().keypress().keyCodeOrEmpty());
     }

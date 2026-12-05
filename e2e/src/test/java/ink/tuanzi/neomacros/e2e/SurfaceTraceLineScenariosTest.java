@@ -1,6 +1,7 @@
 package ink.tuanzi.neomacros.e2e;
 
 import ink.tuanzi.neomacros.e2e.harness.E2ERuntime;
+import ink.tuanzi.neomacros.e2e.harness.ScriptFixtures;
 import ink.tuanzi.neomacros.e2e.harness.StubAdapter;
 import ink.tuanzi.neomacros.e2e.harness.TestBridge;
 import ink.tuanzi.neomacros.port.model.EntitySnapshot;
@@ -42,19 +43,7 @@ class SurfaceTraceLineScenariosTest {
 
     /** Writes one flat event-type script folder (manifest + index.js). */
     private static void fixture(Path scriptsDir, String name, String source) throws Exception {
-        String stem = name.endsWith(".js") ? name.substring(0, name.length() - 3) : name;
-        Path folder = scriptsDir.resolve(stem);
-        Files.createDirectories(folder);
-        Files.writeString(folder.resolve("neomacro.yml"), String.join("\n",
-                "name: " + stem,
-                "version: 1.0.0",
-                "author: e2e",
-                "category: event",
-                "config:",
-                "  event:",
-                "    on: [game:start]",
-                ""));
-        Files.writeString(folder.resolve("index.js"), source + "\nexport function startup() {}\n");
+    ScriptFixtures.write(scriptsDir, name, source);
     }
 
     /** Polls the bridge until the scenario report lands or the deadline passes. */
@@ -140,6 +129,7 @@ class SurfaceTraceLineScenariosTest {
             // the zombie first.
             e2e.adapter().entityPort().setEntities(List.of(zombie()));
             e2e.loadScript(dir.resolve("scripts").resolve("g033b-surface.js"));
+            String owner = ScriptFixtures.packageId("g033b-surface");
             e2e.adapter().lifecyclePort().fireGameStart();
             e2e.awaitSettle();
 
@@ -151,13 +141,13 @@ class SurfaceTraceLineScenariosTest {
             List<StubAdapter.StubDraw3D.KeyedShape> keyed = draw3d.keyedShapes();
 
             // Owner namespacing: every write of this module is prefixed.
-            assertTrue(keyed.stream().allMatch(entry -> entry.layerId().startsWith("g033b_surface:")),
+            assertTrue(keyed.stream().allMatch(entry -> entry.layerId().startsWith(owner + ":")),
                     "all keyed writes must be owner-namespaced: " + keyed);
 
             // TraceLine element: camera trace toward the scripted target.
             assertTrue(keyed.stream().anyMatch(entry ->
                     "put".equals(entry.op())
-                            && "g033b_surface:g033b".equals(entry.layerId())
+                            && (owner + ":g033b").equals(entry.layerId())
                             && entry.shapeId().startsWith("e")
                             && entry.spec() instanceof ShapeSpec.CameraTrace trace
                             && trace.target().equals(new Pos3d(1, 64, 2))
@@ -209,7 +199,7 @@ class SurfaceTraceLineScenariosTest {
             // removeTraceLine / removeDraw2D hit the port as element removes.
             assertTrue(keyed.stream().anyMatch(entry ->
                     "remove".equals(entry.op())
-                            && "g033b_surface:g033b".equals(entry.layerId())),
+                            && (owner + ":g033b").equals(entry.layerId())),
                     "element remove missing: " + keyed);
         }
     }

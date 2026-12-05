@@ -35,13 +35,13 @@ public interface InputPort {
     void unregister(Object handle);
 
     /**
-     * Registers one manifest-driven script binding keyed by script name;
-     * rebinding the same script replaces its previous binding.
+     * Registers one manifest-driven script binding keyed by the script's
+     * package id; rebinding the same package replaces its previous binding.
      */
-    void registerScriptBinding(String scriptName, String keyName, Consumer<Integer> sink);
+    void registerScriptBinding(String packageId, String keyName, Consumer<Integer> sink);
 
     /** Removes one script's manifest-driven binding, if present. */
-    void unregisterScriptBinding(String scriptName);
+    void unregisterScriptBinding(String packageId);
 
     /** Registers a sink for mouse wheel scroll events (positive = up). */
     void onScroll(Consumer<Double> sink);

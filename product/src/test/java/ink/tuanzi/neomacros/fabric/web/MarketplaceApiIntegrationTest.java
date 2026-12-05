@@ -422,7 +422,7 @@ class MarketplaceApiIntegrationTest {
         // 10. Simulate user editing index.js locally -> update returns 409 local_modified
         Files.writeString(macrosRoot.resolve("tuanzi.coord_hud/index.js"),
                 "export function startup() { neo.chat.log('local edit'); }\n");
-        options.autoload = new LinkedHashMap<>(Map.of("coord_hud", false));
+        options.autoload = new LinkedHashMap<>(Map.of("tuanzi.coord_hud", false));
         config.save();
 
         HttpResponse<String> blockedUpdate = signed("POST", "/api/v1/marketplace/install",
@@ -440,7 +440,7 @@ class MarketplaceApiIntegrationTest {
                         "version", "1.2.0", "force", true)));
         assertEquals(200, forcedUpdate.statusCode(), forcedUpdate.body());
         assertTrue(Files.readString(macrosRoot.resolve("tuanzi.coord_hud/index.js")).contains("v2"));
-        assertFalse(options.autoload.get("coord_hud"), "updates must preserve persisted autoload preference");
+        assertFalse(options.autoload.get("tuanzi.coord_hud"), "updates must preserve persisted autoload preference");
 
         // 12. Install from private source whose tarball lives on cross-origin CDN -> Auth header NOT leaked
         cdnReceivedAuth.set("SENTINEL");

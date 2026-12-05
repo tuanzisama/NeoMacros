@@ -19,8 +19,8 @@ import java.util.regex.Pattern;
  * and {@code package_id} must equal {@code <author>.<name>} and match the
  * enclosing folder name.
  *
- * @param packageId   globally unique package id {@code <author>.<name>}
- * @param name        unique script name ({@code [a-z0-9_]{1,64}}, commands/trust/autoload key)
+ * @param packageId   globally unique package id {@code <author>.<name>}; the runtime key
+ * @param name        display name ({@code [a-z0-9_]{1,64}}), unique within its author only
  * @param version     script version string
  * @param author      script author slug ({@code [a-z0-9_]{1,64}})
  * @param description short summary, may be empty

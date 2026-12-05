@@ -97,7 +97,8 @@ public final class MarketplaceService implements AutoCloseable {
 
         List<LocalMacro> localMacros();
 
-        Optional<LocalMacro> findLocalMacro(String packageId, String name);
+        /** The local macro with the given package id (the package id is the only identity key). */
+        Optional<LocalMacro> findLocalMacro(String packageId);
 
         /**
          * Atomically installs or replaces a staged package folder under
@@ -653,7 +654,7 @@ public final class MarketplaceService implements AutoCloseable {
         try {
             return game.call(() -> {
                 InstalledScriptStore.InstalledRecord existingRec = installedStore.get(packageId);
-                Optional<LocalMacro> existingMacroOpt = host.findLocalMacro(packageId, manifest.name());
+                Optional<LocalMacro> existingMacroOpt = host.findLocalMacro(packageId);
                 LocalMacro existingMacro = existingMacroOpt.orElse(null);
                 boolean isUpdate = false;
 
@@ -675,7 +676,7 @@ public final class MarketplaceService implements AutoCloseable {
                         throw new ConflictException(
                                 "package_conflict",
                                 "a local macro '" + existingMacro.id() + "' already uses package_id '"
-                                        + packageId + "' or name '" + manifest.name() + "'",
+                                        + packageId + "'",
                                 existingMacro.id(),
                                 List.of());
                     }

@@ -2,15 +2,26 @@ package ink.tuanzi.neomacros.core.module;
 
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 
 /**
- * Parsed module manifest (the {@code meta} export of a script). Unknown or
- * missing values fall back to safe defaults: the name defaults to the file
- * stem, the lifecycle to {@link Lifecycle#WORLD}, and unknown capability
- * names are kept verbatim for the trust gate to reject.
+ * The identity and load timing of one module as the host sees it: the
+ * package id is the runtime key every per-module table is keyed by (the
+ * loaded table, enable state, storage, commands), while the bare name is
+ * only a display label that needs to be unique within its author.
+ *
+ * @param packageId   the runtime key: the globally unique {@code <author>.<name>} package id
+ * @param name        the display name from the manifest
+ * @param version     script version string
+ * @param lifecycle   when the module loads
+ * @param permissions declared capabilities (unknown names kept verbatim for the trust gate to reject)
  */
-public record ScriptMeta(String name, String version, Lifecycle lifecycle, List<String> permissions) {
+public record ScriptMeta(String packageId, String name, String version, Lifecycle lifecycle,
+                         List<String> permissions) {
+
+    /** The runtime key of this module: its package id. */
+    public String id() {
+        return packageId;
+    }
 
     /** Load timing of one script. */
     public enum Lifecycle {
@@ -33,17 +44,5 @@ public record ScriptMeta(String name, String version, Lifecycle lifecycle, List<
                 return WORLD;
             }
         }
-    }
-
-    /** Builds the meta from the raw export map of a module. */
-    public static ScriptMeta from(Map<String, Object> export, String fallbackName,
-                                  java.util.function.Consumer<String> warn) {
-        Object name = export.getOrDefault("name", fallbackName);
-        Object version = export.getOrDefault("version", "0.0.0");
-        List<String> permissions = export.get("permissions") instanceof List<?> list
-                ? list.stream().map(String::valueOf).toList()
-                : List.of();
-        return new ScriptMeta(String.valueOf(name), String.valueOf(version),
-                Lifecycle.parse(export.get("lifecycle"), warn), permissions);
     }
 }

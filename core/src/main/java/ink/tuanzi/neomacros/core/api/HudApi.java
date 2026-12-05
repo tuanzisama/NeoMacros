@@ -64,19 +64,19 @@ public final class HudApi {
      * side only — never crosses to scripts.
      */
     public interface OwnerScope {
-        /** The owning module's name (its discovery entry name). */
-        String name();
+        /** The owning module's runtime key (its package id). */
+        String id();
 
         /** Registers a hook invoked when the owner unloads. */
         void onRelease(Runnable hook);
     }
 
     /** One registered layer plus the owner it is namespaced under. */
-    private record Entry(HudLayer layer, String ownerName) {
+    private record Entry(HudLayer layer, String ownerId) {
     }
 
     /** One registered texture plus the owner it is namespaced under. */
-    private record TextureEntry(Texture texture, String ownerName) {
+    private record TextureEntry(Texture texture, String ownerId) {
     }
 
     private final RenderPort render;
@@ -126,8 +126,8 @@ public final class HudApi {
     /** Production owner scope backed by the loaded module instance. */
     private record ModuleOwner(LoadedModule module) implements OwnerScope {
         @Override
-        public String name() {
-            return module.entry().name();
+        public String id() {
+            return module.id();
         }
 
         @Override
@@ -175,11 +175,11 @@ public final class HudApi {
     @ApiLoader("*")
     public List<HudLayer> getLayers() {
         OwnerScope owner = ownerProbe.get();
-        String ownerName = owner == null ? null : owner.name();
+        String ownerId = owner == null ? null : owner.id();
         List<HudLayer> out = new ArrayList<>();
         synchronized (lock) {
             for (Entry entry : layers.values()) {
-                if (!Objects.equals(entry.ownerName(), ownerName)) {
+                if (!Objects.equals(entry.ownerId(), ownerId)) {
                     continue;
                 }
                 HudLayer layer = entry.layer();
@@ -278,11 +278,11 @@ public final class HudApi {
     @ApiLoader("*")
     public List<Texture> getTextures() {
         OwnerScope owner = ownerProbe.get();
-        String ownerName = owner == null ? null : owner.name();
+        String ownerId = owner == null ? null : owner.id();
         List<Texture> out = new ArrayList<>();
         synchronized (lock) {
             for (TextureEntry entry : textures.values()) {
-                if (!Objects.equals(entry.ownerName(), ownerName)) {
+                if (!Objects.equals(entry.ownerId(), ownerId)) {
                     continue;
                 }
                 if (!entry.texture().isDisposed()) {
@@ -358,7 +358,7 @@ public final class HudApi {
                 return existing.layer();
             }
             HudLayer fresh = new HudLayer(id, key, z, render, mainExecutor, window);
-            layers.put(key, new Entry(fresh, owner == null ? null : owner.name()));
+            layers.put(key, new Entry(fresh, owner == null ? null : owner.id()));
             wireOwner(owner);
             return fresh;
         }
@@ -391,7 +391,7 @@ public final class HudApi {
             int width, int height) {
         Texture fresh = new Texture(name, width, height, render,
                 () -> removeTextureEntry(key));
-        textures.put(key, new TextureEntry(fresh, owner == null ? null : owner.name()));
+        textures.put(key, new TextureEntry(fresh, owner == null ? null : owner.id()));
         wireOwner(owner);
         return fresh;
     }
@@ -408,20 +408,20 @@ public final class HudApi {
         if (owner != null && wiredOwners.add(owner)) {
             owner.onRelease(() -> {
                 wiredOwners.remove(owner);
-                releaseOwner(owner.name());
+                releaseOwner(owner.id());
             });
         }
     }
 
-    /** Disposes every layer and texture owned by {@code ownerName} (module unload). */
-    private void releaseOwner(String ownerName) {
+    /** Disposes every layer and texture owned by {@code ownerId} (module unload). */
+    private void releaseOwner(String ownerId) {
         List<HudLayer> victims = new ArrayList<>();
         List<Texture> textureVictims = new ArrayList<>();
         synchronized (lock) {
             var iterator = layers.entrySet().iterator();
             while (iterator.hasNext()) {
                 Entry entry = iterator.next().getValue();
-                if (Objects.equals(entry.ownerName(), ownerName)) {
+                if (Objects.equals(entry.ownerId(), ownerId)) {
                     victims.add(entry.layer());
                     iterator.remove();
                 }
@@ -429,7 +429,7 @@ public final class HudApi {
             var textureIterator = textures.entrySet().iterator();
             while (textureIterator.hasNext()) {
                 TextureEntry entry = textureIterator.next().getValue();
-                if (Objects.equals(entry.ownerName(), ownerName)) {
+                if (Objects.equals(entry.ownerId(), ownerId)) {
                     textureVictims.add(entry.texture());
                     textureIterator.remove();
                 }
@@ -445,7 +445,7 @@ public final class HudApi {
 
     /** The owner-qualified port key: {@code <owner>:<id>}, or bare id. */
     private static String key(String id, OwnerScope owner) {
-        return owner != null ? owner.name() + ":" + id : id;
+        return owner != null ? owner.id() + ":" + id : id;
     }
 
     private static void requirePublicId(String id) {

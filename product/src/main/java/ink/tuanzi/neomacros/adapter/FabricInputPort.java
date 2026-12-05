@@ -15,7 +15,7 @@ import java.util.function.DoubleConsumer;
  * Input sources backed by vanilla KeyMapping (tick-polled press edges) and a
  * wheel sink fed from the scroll mixin. Keybinds register into the vanilla
  * options so they surface in the controls menu. Script-registered keybinds use
- * generated handle ids; manifest-driven script bindings use the script name
+ * generated handle ids; manifest-driven script bindings use the package id
  * as their id and rebind in place ({@link KeyMapping#setKey}) because fabric
  * api offers no keymapping removal.
  */
@@ -72,17 +72,18 @@ public final class FabricInputPort implements ink.tuanzi.neomacros.port.InputPor
     }
 
     /**
-     * Registers one manifest-driven script binding keyed by script name;
-     * rebinding the same script keeps its KeyMapping and switches the bound
-     * key in place. Empty key names are rejected (an unbind is represented
-     * by not registering).
+     * Registers one manifest-driven script binding keyed by the script's
+     * package id (the vanilla mapping name is {@code
+     * neomacros.script.<package_id>}); rebinding the same package keeps its
+     * KeyMapping and switches the bound key in place. Empty key names are
+     * rejected (an unbind is represented by not registering).
      */
     @Override
-    public void registerScriptBinding(String scriptName, String keyName, Consumer<Integer> sink) {
+    public void registerScriptBinding(String packageId, String keyName, Consumer<Integer> sink) {
         if (keyName.isEmpty()) {
             return;
         }
-        String id = "script:" + scriptName;
+        String id = "script:" + packageId;
         Keybind existing = keybinds.get(id);
         if (existing != null) {
             existing.sinks().clear();
@@ -90,7 +91,7 @@ public final class FabricInputPort implements ink.tuanzi.neomacros.port.InputPor
             existing.mapping().setKey(InputConstants.getKey(keyName));
             return;
         }
-        register(id, "neomacros.script." + scriptName, keyName, sink);
+        register(id, "neomacros.script." + packageId, keyName, sink);
     }
 
     /**
@@ -99,8 +100,8 @@ public final class FabricInputPort implements ink.tuanzi.neomacros.port.InputPor
      * removal; its sinks detach so nothing fires.
      */
     @Override
-    public void unregisterScriptBinding(String scriptName) {
-        detach("script:" + scriptName);
+    public void unregisterScriptBinding(String packageId) {
+        detach("script:" + packageId);
     }
 
     /** Registers one keybind under a stable id. */

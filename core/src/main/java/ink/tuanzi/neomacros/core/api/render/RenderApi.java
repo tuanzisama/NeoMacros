@@ -195,8 +195,8 @@ public final class RenderApi {
     }
 
     /**
-     * Resolves the port key for a public id: {@code <module>:<id>} under a
-     * loading module, the bare id otherwise. The first touch of an owned
+     * Resolves the port key for a public id: {@code <package_id>:<id>} under
+     * a loading module, the bare id otherwise. The first touch of an owned
      * key registers one unload hook so the module's layers clear with it.
      */
     private String resolveKey(String publicId) {
@@ -204,7 +204,7 @@ public final class RenderApi {
         if (owner == null) {
             return publicId;
         }
-        String key = owner.entry().name() + ":" + publicId;
+        String key = owner.id() + ":" + publicId;
         if (keyOwners.putIfAbsent(key, owner) == null) {
             owner.onRelease(() -> releaseOwned(key, owner));
         }

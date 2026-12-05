@@ -68,14 +68,16 @@ public final class TaskRegistry {
     }
 
     /**
-     * Starts a task for a macro activation. Returns the task; it is already
+     * Starts a task for a macro activation: {@code packageId} is the owning
+     * module's runtime key (the id every module lookup takes) and
+     * {@code macro} its display name. Returns the task; it is already
      * visible to dispatchers.
      */
-    public ScriptTask start(String macro, ScriptCategory category, String startedBy) {
+    public ScriptTask start(String packageId, String macro, ScriptCategory category, String startedBy) {
         Metadata metadata = captureMetadata();
         long id = SEQUENCE.incrementAndGet();
         long now = System.currentTimeMillis();
-        ScriptTask task = new ScriptTask(id, macro, category, startedBy, now,
+        ScriptTask task = new ScriptTask(id, packageId, macro, category, startedBy, now,
                 metadata.playerUuid(), metadata.playerName(), metadata.gameType(),
                 metadata.serverAddress(), metadata.mcVersion());
         active.put(id, task);

@@ -16,9 +16,9 @@ public interface PermissionViewResolver {
     }
 
     /**
-     * Resolves the view for one load: the script manifest name and its
-     * declared capabilities go in, the binding view and hash come out
-     * (hash null when the source could not be read or hashed).
+     * Resolves the view for one load: the package id and its declared
+     * capabilities go in, the binding view and hash come out (hash null when
+     * the source could not be read or hashed).
      */
-    ResolvedPermissions resolve(String scriptName, List<String> declared);
+    ResolvedPermissions resolve(String packageId, List<String> declared);
 }

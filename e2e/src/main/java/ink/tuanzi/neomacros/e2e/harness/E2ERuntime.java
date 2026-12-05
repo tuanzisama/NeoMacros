@@ -440,19 +440,25 @@ public final class E2ERuntime implements AutoCloseable {
     /**
      * Loads one fixture through the real module manager. The path may be the
      * entry file itself or the fixture's legacy flat name; it resolves by
-     * entry file first, then by manifest name.
+     * entry file first, then by manifest name (bare or slug form).
      */
     public void loadScript(Path file) throws Exception {
         log("LOAD " + file + " exists=" + java.nio.file.Files.exists(file));
         Path target = file.toAbsolutePath().normalize();
         String name = file.getFileName().toString().replaceAll("\\.js$", "");
         String slugName = ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator.slug(name);
-        var entry = modules.discover().stream()
+        // The fixture's package id and the entry file are exact identities; a
+        // bare name only resolves while it is the only way to spell the script.
+        var entries = modules.discover();
+        var exact = entries.stream()
                 .filter(e -> e.entryFile().toAbsolutePath().normalize().equals(target)
-                        || e.name().equals(name)
-                        || e.name().equals(slugName))
+                        || e.id().equals(ScriptFixtures.packageId(file.getFileName().toString())))
+                .findFirst();
+        var entry = exact.orElseGet(() -> entries.stream()
+                .filter(e -> e.manifest().name().equals(name)
+                        || e.manifest().name().equals(slugName))
                 .findFirst()
-                .orElseThrow(() -> new AssertionError("no discovered script entry for " + file));
+                .orElseThrow(() -> new AssertionError("no discovered script entry for " + file)));
         var loaded = modules.load(entry);
         log("LOADED " + loaded.meta().name() + " lifecycle=" + loaded.meta().lifecycle());
     }

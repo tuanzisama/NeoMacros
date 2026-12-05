@@ -43,6 +43,10 @@ import java.util.stream.Stream;
  * folders are collected as {@link ScriptLoadError}s instead of aborting
  * discovery. Load failures mark the module {@code failed} and surface
  * through the error sink without affecting other modules.
+ *
+ * <p>Every module lookup is keyed by the package id ({@code <author>.<name>}):
+ * the loaded table, the enable filter, the load-error notifications, and the
+ * manual load/unload/reload entry points all take a package id.</p>
  */
 public final class ModuleManager implements AutoCloseable {
 
@@ -56,12 +60,14 @@ public final class ModuleManager implements AutoCloseable {
     private final Consumer<String> warn;
     // Concurrent maps: mutations serialize on one caller thread, but the
     // game main thread reads them between frames while that thread works.
+    /** Loaded modules keyed by package id. */
     private final Map<String, LoadedModule> loaded = new ConcurrentHashMap<>();
     private final Map<Path, Map<String, Long>> watchedFolders = new ConcurrentHashMap<>();
     private volatile ink.tuanzi.neomacros.core.event.EventCatalog eventCatalog;
     private volatile ink.tuanzi.neomacros.core.task.TaskRegistry taskRegistry;
     private volatile ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator.MigrationListener migrationListener;
-    private Predicate<String> autoloadFilter = name -> true;
+    /** Consulted with the package id of a candidate entry. */
+    private Predicate<String> autoloadFilter = id -> true;
     private final List<Consumer<LoadedModule>> loadListeners = new CopyOnWriteArrayList<>();
     private final List<Consumer<LoadedModule>> unloadListeners = new CopyOnWriteArrayList<>();
     private final List<java.util.function.BiConsumer<String, ScriptError>> loadErrorListeners =
@@ -69,6 +75,7 @@ public final class ModuleManager implements AutoCloseable {
     private final List<java.util.function.BiConsumer<Path, List<String>>> folderChangeListeners =
             new CopyOnWriteArrayList<>();
     private final List<Consumer<Path>> folderRemovedListeners = new CopyOnWriteArrayList<>();
+    private final List<Consumer<List<ScriptEntry>>> discoveryListeners = new CopyOnWriteArrayList<>();
     private volatile List<ScriptEntry> lastEntries = List.of();
     private volatile List<ScriptLoadError> lastErrors = List.of();
     private boolean watchScanInitialized;
@@ -83,7 +90,7 @@ public final class ModuleManager implements AutoCloseable {
 
     /**
      * Creates the manager with a per-script view resolver (the trust gate):
-     * the resolver receives the manifest name and declared capabilities and
+     * the resolver receives the package id and declared capabilities and
      * returns the binding view plus content hash for this load.
      */
     public ModuleManager(ScriptRuntime runtime, BindingRegistry bindings,
@@ -96,7 +103,10 @@ public final class ModuleManager implements AutoCloseable {
         this.warn = warn;
     }
 
-    /** Sets the enable filter consulted by every automatic load path. */
+    /**
+     * Sets the enable filter consulted by every automatic load path. The
+     * predicate receives the package id of the candidate entry.
+     */
     public ModuleManager withAutoloadFilter(Predicate<String> filter) {
         this.autoloadFilter = filter;
         return this;
@@ -144,7 +154,7 @@ public final class ModuleManager implements AutoCloseable {
 
     /**
      * Registers a listener invoked when a module fails to load, with the
-     * script name and the structured error (source location included) — the
+     * package id and the structured error (source location included) — the
      * surfaces that show per-module error state subscribe here.
      */
     public ModuleManager onLoadError(java.util.function.BiConsumer<String, ScriptError> listener) {
@@ -174,16 +184,28 @@ public final class ModuleManager implements AutoCloseable {
     }
 
     /**
+     * Registers a listener invoked with the valid entries at the end of
+     * every discovery (the host moves per-package state that is still keyed
+     * by a legacy bare name onto the package id here). The listener runs on
+     * the calling thread and must not load or unload modules.
+     */
+    public ModuleManager onDiscovered(Consumer<List<ScriptEntry>> listener) {
+        discoveryListeners.add(listener);
+        return this;
+    }
+
+    /**
      * Scans the macros root one level deep and returns the valid script
      * entries (folders sorted by name). Legacy category directories from the
      * two-level layout are flattened first; folders rejected by migration,
-     * parse, or validation land in {@link #errors()}.
+     * parse, or validation land in {@link #errors()}. The package id is the
+     * uniqueness key: two authors may ship packages that share a bare name.
      */
     public List<ScriptEntry> discover() {
         CategoryFolderMigrator.flattenIfNeeded(macrosRoot, warn);
         List<ScriptEntry> entries = new ArrayList<>();
         List<ScriptLoadError> errors = new ArrayList<>();
-        Set<String> names = new HashSet<>();
+        Set<String> ids = new HashSet<>();
         List<Path> folders = List.of();
         try (Stream<Path> files = Files.list(macrosRoot)) {
             folders = files.filter(Files::isDirectory)
@@ -217,18 +239,22 @@ public final class ModuleManager implements AutoCloseable {
             Path entryFile = resolveEntry(effectiveFolder, manifest);
             if (entryFile == null) {
                 errors.add(new ScriptLoadError(effectiveFolder,
-                        "'" + manifest.name() + "': no entry file (index.js or manifest 'main')"));
+                        "'" + manifest.packageId() + "': no entry file (index.js or manifest 'main')"));
                 continue;
             }
-            if (!names.add(manifest.name())) {
+            if (!ids.add(manifest.packageId())) {
                 errors.add(new ScriptLoadError(effectiveFolder,
-                        "duplicate script name '" + manifest.name() + "' (already used by another folder)"));
+                        "duplicate package_id '" + manifest.packageId()
+                                + "' (already used by another folder)"));
                 continue;
             }
             entries.add(new ScriptEntry(manifest.category(), effectiveFolder, manifest, entryFile));
         }
         lastEntries = List.copyOf(entries);
         lastErrors = List.copyOf(errors);
+        for (Consumer<List<ScriptEntry>> listener : discoveryListeners) {
+            listener.accept(lastEntries);
+        }
         return entries;
     }
 
@@ -251,7 +277,7 @@ public final class ModuleManager implements AutoCloseable {
         if (!manifest.main().isEmpty()) {
             Path main = folder.resolve(manifest.main()).normalize();
             if (!main.startsWith(folder.normalize())) {
-                warn.accept("'" + manifest.name() + "': manifest 'main' escapes the script folder: "
+                warn.accept("'" + manifest.packageId() + "': manifest 'main' escapes the script folder: "
                         + manifest.main());
                 return null;
             }
@@ -267,7 +293,10 @@ public final class ModuleManager implements AutoCloseable {
 
     /** Loads one discovered entry, attributing the activation to {@code startedBy}. */
     private LoadedModule load(ScriptEntry entry, String startedBy) throws ScriptError {
-        String name = entry.name();
+        // The package id is the runtime key (loaded table, trust gate, tasks,
+        // context); the bare manifest name only labels the context.
+        String id = entry.id();
+        String name = entry.manifest().name();
         validateEventNames(entry);
         ScriptContext context = runtime.createContext(name);
         LoadedModule module = new LoadedModule(entry, entry.entryFile(), context);
@@ -281,7 +310,7 @@ public final class ModuleManager implements AutoCloseable {
                     .openSession(context, entry.folder());
             module.sessionInstalled(session);
             PermissionViewResolver.ResolvedPermissions resolved =
-                    viewResolver.resolve(name, entry.manifest().permissions());
+                    viewResolver.resolve(id, entry.manifest().permissions());
             module.permissions(resolved);
             session.installBindings(bindings.neoTree(resolved.view()));
             session.importModule(name, entry.entryFile());
@@ -291,9 +320,9 @@ public final class ModuleManager implements AutoCloseable {
                         + " (see the migration guide)", null, entry.entryFile().toString(), null, null);
             }
             subscribeManifestEvents(module);
-            loaded.put(name, module);
+            loaded.put(id, module);
             if (taskRegistry != null) {
-                module.taskId(taskRegistry.start(name, entry.category(), startedBy).taskId());
+                module.taskId(taskRegistry.start(id, name, entry.category(), startedBy).taskId());
             }
             if (entry.category() == ScriptCategory.SERVICES) {
                 // Single activation call; long-running services keep themselves
@@ -303,7 +332,7 @@ public final class ModuleManager implements AutoCloseable {
                 }
                 session.invokeExport(STARTUP_EXPORT, Map.of()).whenComplete((found, error) -> {
                     if (error != null) {
-                        warn.accept("startup of '" + name + "' failed: " + error.getMessage());
+                        warn.accept("startup of '" + id + "' failed: " + error.getMessage());
                     }
                 });
             }
@@ -314,7 +343,7 @@ public final class ModuleManager implements AutoCloseable {
         } catch (RuntimeException e) {
             module.close();
             throw e instanceof ScriptError se ? se
-                    : new ScriptError("module load failed: " + name, e, entry.entryFile().toString(), null, null);
+                    : new ScriptError("module load failed: " + id, e, entry.entryFile().toString(), null, null);
         } finally {
             // No LoadTracker.end here: callbacks keep resolving their context
             // through the loop-thread marker until the context closes.
@@ -325,7 +354,8 @@ public final class ModuleManager implements AutoCloseable {
     public synchronized List<LoadedModule> loadPhase(ScriptMeta.Lifecycle phase) {
         List<LoadedModule> result = new ArrayList<>();
         for (ScriptEntry entry : discover()) {
-            if (loaded.containsKey(entry.name()) || !autoloadFilter.test(entry.name())) {
+            String id = entry.id();
+            if (loaded.containsKey(id) || !autoloadFilter.test(id)) {
                 continue;
             }
             // Pre-filter by declared lifecycle: scripts of other phases are
@@ -336,30 +366,30 @@ public final class ModuleManager implements AutoCloseable {
             try {
                 result.add(load(entry, "lifecycle"));
             } catch (ScriptError e) {
-                warn.accept("failed to load " + entry.name() + ": " + e.getMessage()
+                warn.accept("failed to load " + id + ": " + e.getMessage()
                         + (e.getSourceName() != null ? " (" + e.getSourceName() + ":" + e.getLine() + ")" : "")
                         + rootCauseText(e));
-                notifyLoadError(entry.name(), e);
+                notifyLoadError(id, e);
             }
         }
         return result;
     }
 
     /**
-     * Manually loads the named script regardless of lifecycle (service
-     * start / explicit start). Refuses scripts disabled in the autoload
-     * table; returns empty when no such entry exists.
+     * Manually loads the script with the given package id regardless of
+     * lifecycle (service start / explicit start). Refuses scripts disabled
+     * in the autoload table; returns empty when no such entry exists.
      */
-    public synchronized Optional<LoadedModule> loadByName(String name) {
-        if (loaded.containsKey(name)) {
-            return Optional.of(loaded.get(name));
+    public synchronized Optional<LoadedModule> loadById(String id) {
+        if (loaded.containsKey(id)) {
+            return Optional.of(loaded.get(id));
         }
-        if (!autoloadFilter.test(name)) {
-            warn.accept("cannot start '" + name + "': the script is disabled");
+        if (!autoloadFilter.test(id)) {
+            warn.accept("cannot start '" + id + "': the script is disabled");
             return Optional.empty();
         }
         Optional<ScriptEntry> entry = discover().stream()
-                .filter(e -> e.name().equals(name))
+                .filter(e -> e.id().equals(id))
                 .findFirst();
         if (entry.isEmpty()) {
             return Optional.empty();
@@ -367,8 +397,8 @@ public final class ModuleManager implements AutoCloseable {
         try {
             return Optional.of(load(entry.get()));
         } catch (ScriptError e) {
-            warn.accept("failed to load " + name + ": " + e.getMessage() + rootCauseText(e));
-            notifyLoadError(name, e);
+            warn.accept("failed to load " + id + ": " + e.getMessage() + rootCauseText(e));
+            notifyLoadError(id, e);
             return Optional.empty();
         }
     }
@@ -388,7 +418,7 @@ public final class ModuleManager implements AutoCloseable {
                 String available = catalog.all().stream()
                         .map(d -> d.name())
                         .collect(java.util.stream.Collectors.joining(", "));
-                throw new ScriptError("'" + entry.name() + "': unknown event '" + eventName
+                throw new ScriptError("'" + entry.id() + "': unknown event '" + eventName
                         + "' in config.event.on; available events: " + available,
                         null, entry.entryFile().toString(), null, null);
             }
@@ -413,7 +443,7 @@ public final class ModuleManager implements AutoCloseable {
                                     .whenComplete((found, error) -> {
                                         if (error != null) {
                                             warn.accept("event handler of '"
-                                                    + module.meta().name() + "' failed: "
+                                                    + module.id() + "' failed: "
                                                     + error.getMessage());
                                         }
                                     }));
@@ -421,10 +451,10 @@ public final class ModuleManager implements AutoCloseable {
         }
     }
 
-    /** Notifies the load-error listeners. */
-    private void notifyLoadError(String name, ScriptError error) {
+    /** Notifies the load-error listeners with the package id of the failed module. */
+    private void notifyLoadError(String id, ScriptError error) {
         for (var listener : loadErrorListeners) {
-            listener.accept(name, error);
+            listener.accept(id, error);
         }
     }
 
@@ -439,12 +469,13 @@ public final class ModuleManager implements AutoCloseable {
     }
 
     /**
-     * Delivers one trigger payload to the named script's {@code startup}
-     * export on its context loop. Returns false when no such module is
-     * loaded; a failing export is reported through the error sink.
+     * Delivers one trigger payload to the {@code startup} export of the
+     * module with the given package id, on its context loop. Returns false
+     * when no such module is loaded; a failing export is reported through
+     * the error sink.
      */
-    public boolean trigger(String name, Object payload) {
-        LoadedModule module = loaded.get(name);
+    public boolean trigger(String id, Object payload) {
+        LoadedModule module = loaded.get(id);
         if (module == null) {
             return false;
         }
@@ -453,15 +484,15 @@ public final class ModuleManager implements AutoCloseable {
         }
         module.session().invokeExport(STARTUP_EXPORT, payload).whenComplete((found, error) -> {
             if (error != null) {
-                warn.accept("startup handler of '" + name + "' failed: " + error.getMessage());
+                warn.accept("startup handler of '" + id + "' failed: " + error.getMessage());
             }
         });
         return true;
     }
 
-    /** Unloads one module by manifest name; no-op when absent. */
-    public synchronized void unload(String name) {
-        LoadedModule module = loaded.remove(name);
+    /** Unloads one module by package id; no-op when absent. */
+    public synchronized void unload(String id) {
+        LoadedModule module = loaded.remove(id);
         if (module != null) {
             for (Consumer<LoadedModule> listener : unloadListeners) {
                 listener.accept(module);
@@ -475,18 +506,18 @@ public final class ModuleManager implements AutoCloseable {
 
     /** Unloads every module whose lifecycle matches the phase. */
     public synchronized void unloadPhase(ScriptMeta.Lifecycle phase) {
-        for (String name : List.copyOf(loaded.keySet())) {
-            LoadedModule module = loaded.get(name);
+        for (String id : List.copyOf(loaded.keySet())) {
+            LoadedModule module = loaded.get(id);
             if (module.meta().lifecycle() == phase) {
-                unload(name);
+                unload(id);
             }
         }
     }
 
     /** Unloads everything and reloads the automatic phases from a fresh discovery. */
     public synchronized void reloadAll() {
-        for (String name : List.copyOf(loaded.keySet())) {
-            unload(name);
+        for (String id : List.copyOf(loaded.keySet())) {
+            unload(id);
         }
         runtime.engine().clearModuleCache();
         invalidateDevToolsSession();
@@ -494,34 +525,34 @@ public final class ModuleManager implements AutoCloseable {
         loadPhase(ScriptMeta.Lifecycle.WORLD);
     }
 
-    /** Reloads one module by manifest name from its current folder. */
-    public synchronized void reload(String name) {
+    /** Reloads one module by package id from its current folder. */
+    public synchronized void reload(String id) {
         Optional<ScriptEntry> entry = discover().stream()
-                .filter(e -> e.name().equals(name))
+                .filter(e -> e.id().equals(id))
                 .findFirst();
         if (entry.isEmpty()) {
-            warn.accept("cannot reload unknown module: " + name);
+            warn.accept("cannot reload unknown module: " + id);
             return;
         }
-        unload(name);
+        unload(id);
         runtime.engine().clearModuleCache();
         invalidateDevToolsSession();
         try {
             load(entry.get(), "reload");
         } catch (ScriptError e) {
-            warn.accept("failed to reload " + name + ": " + e.getMessage());
-            notifyLoadError(name, e);
+            warn.accept("failed to reload " + id + ": " + e.getMessage());
+            notifyLoadError(id, e);
         }
     }
 
-    /** All currently loaded modules keyed by manifest name (load order). */
+    /** All currently loaded modules (load order). */
     public Collection<LoadedModule> loaded() {
         return List.copyOf(loaded.values());
     }
 
-    /** The loaded module with the given manifest name. */
-    public Optional<LoadedModule> loaded(String name) {
-        return Optional.ofNullable(loaded.get(name));
+    /** The loaded module with the given package id. */
+    public Optional<LoadedModule> loaded(String id) {
+        return Optional.ofNullable(loaded.get(id));
     }
 
     // ---- DevTools console session -----------------------------------------
@@ -589,8 +620,8 @@ public final class ModuleManager implements AutoCloseable {
     /** Closes every module. */
     @Override
     public synchronized void close() {
-        for (String name : List.copyOf(loaded.keySet())) {
-            unload(name);
+        for (String id : List.copyOf(loaded.keySet())) {
+            unload(id);
         }
         invalidateDevToolsSession();
     }
@@ -624,33 +655,34 @@ public final class ModuleManager implements AutoCloseable {
         List<ScriptEntry> entries = discover();
         var seen = new HashSet<Path>();
         for (ScriptEntry entry : entries) {
+            String id = entry.id();
             seen.add(entry.folder());
             Map<String, Long> fingerprint = fingerprint(entry.folder());
             Map<String, Long> known = watchedFolders.get(entry.folder());
             if (known == null) {
                 watchedFolders.put(entry.folder(), fingerprint);
-                if (watchScanInitialized && !loaded.containsKey(entry.name())
-                        && autoloadFilter.test(entry.name())) {
+                if (watchScanInitialized && !loaded.containsKey(id)
+                        && autoloadFilter.test(id)) {
                     try {
                         load(entry, "autostart");
                     } catch (ScriptError e) {
-                        warn.accept("failed to load new script " + entry.name() + ": " + e.getMessage());
-                        notifyLoadError(entry.name(), e);
+                        warn.accept("failed to load new script " + id + ": " + e.getMessage());
+                        notifyLoadError(id, e);
                     }
                 }
             } else if (!known.equals(fingerprint)) {
                 watchedFolders.put(entry.folder(), fingerprint);
                 notifyFolderChange(entry.folder(), changedFiles(known, fingerprint));
-                if (loaded.containsKey(entry.name())) {
-                    reload(entry.name());
-                } else if (autoloadFilter.test(entry.name())) {
+                if (loaded.containsKey(id)) {
+                    reload(id);
+                } else if (autoloadFilter.test(id)) {
                     // The folder was known but not loadable before (e.g. the
                     // manifest was just fixed); pick it up now.
                     try {
                         load(entry, "autostart");
                     } catch (ScriptError e) {
-                        warn.accept("failed to load " + entry.name() + ": " + e.getMessage());
-                        notifyLoadError(entry.name(), e);
+                        warn.accept("failed to load " + id + ": " + e.getMessage());
+                        notifyLoadError(id, e);
                     }
                 }
             }
@@ -658,9 +690,9 @@ public final class ModuleManager implements AutoCloseable {
         for (Path folder : List.copyOf(watchedFolders.keySet())) {
             if (!seen.contains(folder)) {
                 watchedFolders.remove(folder);
-                for (String name : List.copyOf(loaded.keySet())) {
-                    if (loaded.get(name).entry().folder().equals(folder)) {
-                        unload(name);
+                for (String id : List.copyOf(loaded.keySet())) {
+                    if (loaded.get(id).entry().folder().equals(folder)) {
+                        unload(id);
                     }
                 }
                 for (Consumer<Path> listener : folderRemovedListeners) {

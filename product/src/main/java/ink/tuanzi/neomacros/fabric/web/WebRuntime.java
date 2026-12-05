@@ -136,14 +136,14 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         return memoryCenter;
     }
 
-    /** Tracks one module load failure (the panel's error field). */
-    public void recordLoadError(String name, ScriptError error) {
-        lastErrors.put(name, toLocatedError(error));
+    /** Tracks one module load failure by package id (the panel's error field). */
+    public void recordLoadError(String id, ScriptError error) {
+        lastErrors.put(id, toLocatedError(error));
     }
 
-    /** Clears a module's error after a successful (re)load. */
-    public void clearError(String name) {
-        lastErrors.remove(name);
+    /** Clears a module's error (by package id) after a successful (re)load. */
+    public void clearError(String id) {
+        lastErrors.remove(id);
     }
 
     /** Tracks one runtime script error by its source folder. */
@@ -155,20 +155,20 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         Optional<ScriptEntry> owner = modules.discover().stream()
                 .filter(entry -> source.normalize().startsWith(entry.folder().normalize()))
                 .findFirst();
-        owner.ifPresent(entry -> lastErrors.put(entry.name(), toLocatedError(scriptError)));
+        owner.ifPresent(entry -> lastErrors.put(entry.id(), toLocatedError(scriptError)));
     }
 
     /** Load/unload/error notifications for the panel broadcast. */
     public void moduleLoaded(LoadedModule module) {
-        clearError(module.meta().name());
+        clearError(module.id());
         broadcastState(module.entry());
     }
 
-    /** Records a load failure and notifies the panel. */
-    public void moduleLoadError(String name, ScriptError error) {
-        recordLoadError(name, error);
+    /** Records a load failure (by package id) and notifies the panel. */
+    public void moduleLoadError(String id, ScriptError error) {
+        recordLoadError(id, error);
         modules.entries().stream()
-                .filter(entry -> entry.name().equals(name))
+                .filter(entry -> entry.id().equals(id))
                 .findFirst()
                 .ifPresent(this::broadcastState);
     }
@@ -258,35 +258,35 @@ public final class WebRuntime implements PanelBackend, GameRunner,
     public MacroView macroAction(String id, String action) {
         ScriptEntry entry = resolve(id)
                 .orElseThrow(() -> ApiError.notFound("unknown macro: " + id));
-        String name = entry.name();
+        String key = entry.id();
         switch (action) {
             case "enable" -> {
                 options.autoload = mutable(options.autoload);
-                options.autoload.put(name, true);
+                options.autoload.put(key, true);
                 configManager.save();
-                if (modules.loaded(name).isEmpty()) {
-                    modules.loadByName(name);
+                if (modules.loaded(key).isEmpty()) {
+                    modules.loadById(key);
                 }
             }
             case "disable" -> {
                 options.autoload = mutable(options.autoload);
-                options.autoload.put(name, false);
+                options.autoload.put(key, false);
                 configManager.save();
-                modules.unload(name);
+                modules.unload(key);
             }
             case "start" -> {
-                if (modules.loaded(name).isEmpty() && modules.loadByName(name).isEmpty()) {
+                if (modules.loaded(key).isEmpty() && modules.loadById(key).isEmpty()) {
                     throw ApiError.conflict(
-                            "cannot start '" + name + "': it is disabled or failed to load");
+                            "cannot start '" + key + "': it is disabled or failed to load");
                 }
             }
             case "stop" -> {
-                if (modules.loaded(name).isEmpty()) {
-                    throw ApiError.conflict("'" + name + "' is not running");
+                if (modules.loaded(key).isEmpty()) {
+                    throw ApiError.conflict("'" + key + "' is not running");
                 }
-                modules.unload(name);
+                modules.unload(key);
             }
-            case "reload" -> modules.reload(name);
+            case "reload" -> modules.reload(key);
             default -> throw ApiError.notFound("unknown action: " + action);
         }
         broadcastState(entry);
@@ -320,7 +320,7 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         if (task.status() == ink.tuanzi.neomacros.core.task.ScriptTask.Status.STOPPED) {
             throw ApiError.conflict("task " + taskId + " is already stopped");
         }
-        modules.unload(task.macro());
+        modules.unload(task.packageId());
     }
 
     @Override
@@ -330,19 +330,19 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         }
         var task = tasks.task(taskId)
                 .orElseThrow(() -> ApiError.notFound("unknown task: " + taskId));
-        String macroName = task.macro();
+        String packageId = task.packageId();
         ScriptEntry entry = modules.discover().stream()
-                .filter(e -> e.name().equals(macroName))
+                .filter(e -> e.id().equals(packageId))
                 .findFirst()
                 .orElseThrow(() -> ApiError.conflict(
-                        "cannot restart '" + macroName + "': macro no longer exists"));
-        modules.reload(macroName);
+                        "cannot restart '" + packageId + "': macro no longer exists"));
+        modules.reload(packageId);
         broadcastState(entry);
-        if (modules.loaded(macroName).isEmpty()) {
-            LocatedError err = lastErrors.get(macroName);
+        if (modules.loaded(packageId).isEmpty()) {
+            LocatedError err = lastErrors.get(packageId);
             String reason = err != null && err.message() != null && !err.message().isBlank()
                     ? err.message() : "failed to load";
-            throw ApiError.conflict("cannot restart '" + macroName + "': " + reason);
+            throw ApiError.conflict("cannot restart '" + packageId + "': " + reason);
         }
     }
 
@@ -373,7 +373,7 @@ public final class WebRuntime implements PanelBackend, GameRunner,
             }
             LoadedModule module = modules.loaded(target)
                     .orElseThrow(() -> ApiError.notFound("the macro '" + target + "' is not loaded"));
-            return new EvalExecution(module.entry().name(), module.evaluate(expression));
+            return new EvalExecution(module.meta().name(), module.evaluate(expression));
         } catch (ink.tuanzi.neomacros.core.runtime.EvalTimeoutError e) {
             throw new ApiError(504, "eval_timeout", e.getMessage());
         } catch (ScriptError e) {
@@ -463,7 +463,7 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         rejectWhitespace(to);
         ScriptEntry owner = ownedEntry(source);
         ScriptEntry targetOwner = ownedEntry(target);
-        if (!targetOwner.name().equals(owner.name())) {
+        if (!targetOwner.id().equals(owner.id())) {
             throw ApiError.forbidden("refusing to move across macro folders");
         }
         if (!Files.exists(source)) {
@@ -605,7 +605,7 @@ public final class WebRuntime implements PanelBackend, GameRunner,
      */
     private LocatedError hotReload(ScriptEntry owner) {
         return runScanSuppressing(owner.folder(), () -> {
-            LocatedError error = lastErrors.get(owner.name());
+            LocatedError error = lastErrors.get(owner.id());
             broadcastState(owner);
             return error;
         });
@@ -685,13 +685,14 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         }
         String packageId = ink.tuanzi.neomacros.core.module.manifest.MacroManifest
                 .expectedPackageId(author, name);
+        // The package id is the only uniqueness key: another author may
+        // already ship a package with the same bare name.
         boolean duplicate = modules.discover().stream()
-                .anyMatch(entry -> entry.name().equals(name) || entry.packageId().equals(packageId));
+                .anyMatch(entry -> entry.packageId().equals(packageId));
         Path folder = macrosDir.toAbsolutePath().normalize()
                 .resolve(packageId).normalize();
         if (duplicate || Files.exists(folder)) {
-            throw ApiError.conflict("a macro named '" + name + "' or package '" + packageId
-                    + "' already exists");
+            throw ApiError.conflict("a package '" + packageId + "' already exists");
         }
         try {
             Files.createDirectories(folder);
@@ -740,15 +741,15 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         if (entry.category() == target) {
             return view(entry);
         }
-        String name = entry.name();
+        String id = entry.id();
         String packageId = entry.packageId();
         Path root = macrosDir.toAbsolutePath().normalize();
         Path folder = entry.folder().toAbsolutePath().normalize();
         if (!folder.getParent().normalize().equals(root.normalize())) {
             throw ApiError.forbidden("refusing to rewrite outside the macros root");
         }
-        if (modules.loaded(name).isPresent()) {
-            modules.unload(name);
+        if (modules.loaded(id).isPresent()) {
+            modules.unload(id);
         }
         try {
             // A type change is a manifest rewrite: the flat folder stays in
@@ -760,7 +761,7 @@ public final class WebRuntime implements PanelBackend, GameRunner,
             throw new ApiError(500, ApiError.INTERNAL,
                     "cannot rewrite the macro manifest: " + e.getMessage());
         }
-        // The name-keyed autoload/keybinds state is unaffected; the scan
+        // The package-id-keyed autoload/keybinds state is unaffected; the scan
         // re-parses the manifest with its new category.
         MacroView moved = runScanSuppressing(folder, () -> modules.discover().stream()
                 .filter(fresh -> fresh.packageId().equals(packageId))
@@ -779,7 +780,7 @@ public final class WebRuntime implements PanelBackend, GameRunner,
     public void deleteMacro(String id) {
         ScriptEntry entry = resolve(id)
                 .orElseThrow(() -> ApiError.notFound("unknown macro: " + id));
-        String name = entry.name();
+        String key = entry.id();
         String packageId = entry.packageId();
         Path root = macrosDir.toAbsolutePath().normalize();
         Path folder = entry.folder().toAbsolutePath().normalize();
@@ -791,16 +792,16 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         if (realRoot == null || realFolder == null || !realFolder.startsWith(realRoot)) {
             throw ApiError.forbidden("refusing to delete outside the macros root");
         }
-        if (modules.loaded(name).isPresent()) {
-            modules.unload(name);
+        if (modules.loaded(key).isPresent()) {
+            modules.unload(key);
         }
         deleteTree(folder);
         options.autoload = mutable(options.autoload);
-        options.autoload.remove(name);
+        options.autoload.remove(key);
         options.keybinds = mutable(options.keybinds);
-        options.keybinds.remove(name);
+        options.keybinds.remove(key);
         configManager.save();
-        clearError(name);
+        clearError(key);
         runScanSuppressing(folder, () -> null);
         var market = marketplaceService;
         if (market != null) {
@@ -808,16 +809,36 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         }
     }
 
-    /** Finds the entry for a package id, bare name, or legacy category-prefixed id. */
+    /**
+     * Finds the entry a request id refers to. The package id wins; the bare
+     * manifest name and the pre-flatten category-prefixed spellings still
+     * resolve, but a bare-name spelling only while it identifies exactly one
+     * macro (two authors may share a bare name).
+     */
     private Optional<ScriptEntry> resolve(String id) {
-        return modules.discover().stream()
-                .filter(entry -> entry.id().equals(id)
-                        || entry.packageId().equals(id)
-                        || entry.name().equals(id)
-                        || (entry.category().dirName() + "/" + entry.packageId()).equals(id)
-                        || (entry.category().dirName() + "/" + entry.name()).equals(id)
-                        || (entry.category().dirName() + ":" + entry.name()).equals(id))
+        List<ScriptEntry> entries = modules.discover();
+        Optional<ScriptEntry> exact = entries.stream()
+                .filter(entry -> entry.id().equals(id) || entry.packageId().equals(id))
                 .findFirst();
+        if (exact.isPresent()) {
+            return exact;
+        }
+        List<ScriptEntry> legacy = entries.stream()
+                .filter(entry -> legacyMatches(entry, id))
+                .toList();
+        return legacy.size() == 1 ? Optional.of(legacy.get(0)) : Optional.empty();
+    }
+
+    /**
+     * Whether the entry matches a non-canonical request spelling: the bare
+     * manifest name or the pre-flatten category-prefixed forms.
+     */
+    private static boolean legacyMatches(ScriptEntry entry, String id) {
+        String category = entry.category().dirName();
+        return entry.manifest().name().equals(id)
+                || (category + "/" + entry.packageId()).equals(id)
+                || (category + "/" + entry.manifest().name()).equals(id)
+                || (category + ":" + entry.manifest().name()).equals(id);
     }
 
     /** The macro folder whose directory tree contains the target, if any. */
@@ -1036,8 +1057,8 @@ public final class WebRuntime implements PanelBackend, GameRunner,
     }
 
     private MacroView view(ScriptEntry entry) {
-        String name = entry.name();
-        String key = entry.effectiveKey(options.keybinds);
+        String key = entry.id();
+        String binding = entry.effectiveKey(options.keybinds);
         MacroCategory category = MacroCategory.valueOf(entry.category().dirName());
         MacroLifecycle lifecycle = MacroLifecycle.valueOf(
                 entry.meta().lifecycle().name().toLowerCase(Locale.ROOT));
@@ -1054,17 +1075,17 @@ public final class WebRuntime implements PanelBackend, GameRunner,
                 entry.id(),
                 entry.packageId(),
                 category,
-                name,
+                entry.manifest().name(),
                 entry.manifest().version(),
                 entry.manifest().author(),
                 lifecycle,
-                options.autoload.getOrDefault(name, true),
-                modules.loaded(name).isPresent(),
-                key.isEmpty() ? null : key,
+                options.autoload.getOrDefault(key, true),
+                modules.loaded(key).isPresent(),
+                binding.isEmpty() ? null : binding,
                 on,
                 modifiers,
                 entry.manifest().permissions(),
-                lastErrors.get(name));
+                lastErrors.get(key));
     }
 
     @Override
@@ -1109,19 +1130,20 @@ public final class WebRuntime implements PanelBackend, GameRunner,
     public List<ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro> localMacros() {
         return modules.discover().stream()
                 .map(entry -> new ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro(
-                        entry.id(), entry.packageId(), entry.name(),
+                        entry.id(), entry.packageId(), entry.manifest().name(),
                         entry.category().dirName(), entry.folder()))
                 .toList();
     }
 
+    /** The local macro with the given package id (the package id is the only identity key). */
     @Override
     public Optional<ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro> findLocalMacro(
-            String packageId, String name) {
+            String packageId) {
         return modules.discover().stream()
-                .filter(entry -> entry.packageId().equals(packageId) || entry.name().equals(name))
+                .filter(entry -> entry.packageId().equals(packageId))
                 .findFirst()
                 .map(entry -> new ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro(
-                        entry.id(), entry.packageId(), entry.name(),
+                        entry.id(), entry.packageId(), entry.manifest().name(),
                         entry.category().dirName(), entry.folder()));
     }
 
@@ -1134,18 +1156,17 @@ public final class WebRuntime implements PanelBackend, GameRunner,
             boolean isUpdate,
             ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro replacing) {
         String packageId = manifest.packageId();
-        String name = manifest.name();
         Path root = macrosDir.toAbsolutePath().normalize();
         Path targetFolder = root.resolve(packageId).normalize();
         if (!targetFolder.startsWith(root)) {
             throw ApiError.forbidden("target folder escapes macros root");
         }
 
-        if (replacing != null && modules.loaded(replacing.name()).isPresent()) {
-            modules.unload(replacing.name());
+        if (replacing != null && modules.loaded(replacing.id()).isPresent()) {
+            modules.unload(replacing.id());
         }
-        if (modules.loaded(name).isPresent()) {
-            modules.unload(name);
+        if (modules.loaded(packageId).isPresent()) {
+            modules.unload(packageId);
         }
 
         Path backupFolder = null;
@@ -1180,10 +1201,10 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         // persisted autoload & keybinds. Never touches options.trust.
         if (!isUpdate) {
             options.autoload = mutable(options.autoload);
-            options.autoload.put(name, enabled);
+            options.autoload.put(packageId, enabled);
             configManager.save();
         }
-        clearError(name);
+        clearError(packageId);
 
         MacroView view = runScanSuppressing(targetFolder, () -> {
             ScriptEntry installed = modules.discover().stream()
@@ -1191,9 +1212,9 @@ public final class WebRuntime implements PanelBackend, GameRunner,
                     .findFirst()
                     .orElseThrow(() -> new ApiError(500, ApiError.INTERNAL,
                             "package was written but failed discovery"));
-            boolean shouldLoad = options.autoload.getOrDefault(name, true);
-            if (shouldLoad && modules.loaded(name).isEmpty()) {
-                modules.loadByName(name);
+            boolean shouldLoad = options.autoload.getOrDefault(packageId, true);
+            if (shouldLoad && modules.loaded(packageId).isEmpty()) {
+                modules.loadById(packageId);
             }
             return view(installed);
         });

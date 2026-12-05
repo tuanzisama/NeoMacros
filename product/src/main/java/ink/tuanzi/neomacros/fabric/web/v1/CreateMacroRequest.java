@@ -11,6 +11,6 @@ import ink.tuanzi.neomacros.fabric.web.api.NmNullable;
 public record CreateMacroRequest(
         @NmDesc("The script type: keypress, event, or services") String category,
         @NmDesc("The author slug ([a-z0-9_], 1-64 chars)") String author,
-        @NmDesc("The macro name ([a-z0-9_], 1-64 chars, unique across categories)") String name,
+        @NmDesc("The macro name ([a-z0-9_], 1-64 chars); the composed package_id author.name must be unique") String name,
         @NmDesc("Optional description for the generated manifest") @NmNullable String description) {
 }

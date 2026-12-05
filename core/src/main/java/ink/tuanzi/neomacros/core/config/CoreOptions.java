@@ -86,16 +86,16 @@ public final class CoreOptions implements ConfigSection {
         trust = value;
     }
 
-    /** Script enable/disable state keyed by manifest name (management panel store). */
-    @Option(description = "Script enable state by name")
+    /** Script enable/disable state keyed by package id (management panel store). */
+    @Option(description = "Script enable state by package id")
     public Map<String, Boolean> autoload = Map.of();
 
     /**
-     * Central key binding table keyed by script name; the value is a vanilla
+     * Central key binding table keyed by package id; the value is a vanilla
      * key name, or the empty string for an explicit unbind that must survive
-     * restarts. Absent names fall back to the manifest's {@code key} field.
+     * restarts. Absent ids fall back to the manifest's {@code key} field.
      */
-    @Option(description = "Key binding overrides by script name")
+    @Option(description = "Key binding overrides by package id")
     public Map<String, String> keybinds = Map.of();
 
     /**

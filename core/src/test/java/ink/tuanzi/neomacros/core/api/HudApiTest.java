@@ -31,16 +31,16 @@ class HudApiTest {
 
     /** Fake owner scope capturing the release hook for the test. */
     private static final class FakeOwner implements HudApi.OwnerScope {
-        private final String name;
+        private final String id;
         private Runnable hook;
 
-        FakeOwner(String name) {
-            this.name = name;
+        FakeOwner(String id) {
+            this.id = id;
         }
 
         @Override
-        public String name() {
-            return name;
+        public String id() {
+            return id;
         }
 
         @Override

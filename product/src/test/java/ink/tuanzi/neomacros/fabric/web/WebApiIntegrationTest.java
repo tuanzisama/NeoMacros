@@ -123,7 +123,7 @@ class WebApiIntegrationTest {
             if (task.status() == ink.tuanzi.neomacros.core.task.ScriptTask.Status.RUNNING) {
                 tasks.stop(taskId);
             }
-            tasks.start(task.macro(), task.category(), "reload");
+            tasks.start(task.packageId(), task.macro(), task.category(), "reload");
         }
 
         @Override
@@ -925,10 +925,10 @@ class WebApiIntegrationTest {
     void theTaskSnapshotServesActiveAndHistoryAndStopWorks() throws Exception {
         StubBackend backend = start(DIRECT);
         var tasks = backend.tasks;
-        var finished = tasks.start("auto-welcome",
+        var finished = tasks.start("you.auto_welcome", "auto-welcome",
                 ink.tuanzi.neomacros.core.module.manifest.ScriptCategory.EVENT, "manual");
         tasks.stop(finished.taskId());
-        var running = tasks.start("uptime",
+        var running = tasks.start("you.uptime", "uptime",
                 ink.tuanzi.neomacros.core.module.manifest.ScriptCategory.SERVICES, "lifecycle");
         tasks.countTrigger(running.taskId());
 
@@ -1002,7 +1002,7 @@ class WebApiIntegrationTest {
         InputStream input = stream.body();
         readUntil(input, "\n\n");
 
-        backend.tasks.start("auto-welcome",
+        backend.tasks.start("you.auto_welcome", "auto-welcome",
                 ink.tuanzi.neomacros.core.module.manifest.ScriptCategory.EVENT, "manual");
         String frame = awaitEventFrame(input, "task:state");
         assertTrue(frame.contains("event: task:state"), frame);

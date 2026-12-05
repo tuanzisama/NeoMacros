@@ -61,7 +61,7 @@ class PermissionRequestsTest {
         assertTrue(rig.trust().isTrusted("hash-a"), "an allow persists trust");
 
         assertEquals(2, surfaced.size(), "the load prompt follows the decision");
-        assertEquals("beta", surfaced.get(1).scriptName());
+        assertEquals("beta", surfaced.get(1).packageId());
         assertFalse(surfaced.get(1).awaited(), "a load prompt waits for nobody");
         assertEquals("beta description", surfaced.get(1).description(),
                 "the manifest description rides on the request");
@@ -115,7 +115,7 @@ class PermissionRequestsTest {
         assertTrue(sibling.join(), "the queued sibling settled by the same grant");
         assertTrue(rig.trust().isTrusted("hash-a"));
         assertEquals(1, rig.requests().pending().size(), "another script is untouched");
-        assertEquals("beta", rig.requests().pending().get(0).scriptName());
+        assertEquals("beta", rig.requests().pending().get(0).packageId());
     }
 
     @Test

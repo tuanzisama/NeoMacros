@@ -36,7 +36,11 @@ public final class ModuleStorage {
     private ScheduledFuture<?> pendingWrite;
     private long debounceMillis;
 
-    /** Loads (or initializes) the store for one script name. */
+    /**
+     * Loads (or initializes) the store of one module: {@code moduleName} is
+     * the module's package id, so the backing file is
+     * {@code <author>.<name>.json} under the storage directory.
+     */
     public ModuleStorage(Path storageDir, String moduleName, long debounceMillis, Consumer<String> warn) {
         this.file = storageDir.resolve(sanitize(moduleName) + ".json");
         this.warn = warn;
@@ -112,7 +116,7 @@ public final class ModuleStorage {
         debounceExecutor.shutdown();
     }
 
-    /** Storage file name (with {@code .json}) for one script name. */
+    /** Storage file name (with {@code .json}) for one module key (a package id, or a legacy bare name). */
     public static String fileNameFor(String moduleName) {
         return sanitize(moduleName) + ".json";
     }

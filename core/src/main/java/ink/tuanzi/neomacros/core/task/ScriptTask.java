@@ -16,6 +16,7 @@ public final class ScriptTask {
     }
 
     private final long taskId;
+    private final String packageId;
     private final String macro;
     private final ScriptCategory category;
     private final String startedBy;
@@ -30,10 +31,11 @@ public final class ScriptTask {
     private final java.util.concurrent.atomic.AtomicLong triggerCount = new java.util.concurrent.atomic.AtomicLong();
     private volatile long memBytes = -1;
 
-    ScriptTask(long taskId, String macro, ScriptCategory category, String startedBy,
+    ScriptTask(long taskId, String packageId, String macro, ScriptCategory category, String startedBy,
                long startedAtMs, String playerUuid, String playerName, String gameType,
                String serverAddress, String mcVersion) {
         this.taskId = taskId;
+        this.packageId = packageId;
         this.macro = macro;
         this.category = category;
         this.startedBy = startedBy;
@@ -50,7 +52,12 @@ public final class ScriptTask {
         return taskId;
     }
 
-    /** The macro manifest name. */
+    /** The runtime key of the owning module: its package id. */
+    public String packageId() {
+        return packageId;
+    }
+
+    /** The macro's display name (its manifest name). */
     public String macro() {
         return macro;
     }
@@ -135,15 +142,14 @@ public final class ScriptTask {
     }
 
     /** An immutable point-in-time snapshot handed to dispatchers and DTOs. */
-    public record Snapshot(long taskId, String macro, ScriptCategory category, Status status,
-                           String startedBy, long startedAtMs, long endedAtMs, long triggerCount,
-                           String playerUuid, String playerName, String gameType,
-                           String serverAddress, String mcVersion,
-                           Long memBytes) {
+    public record Snapshot(long taskId, String packageId, String macro, ScriptCategory category,
+                           Status status, String startedBy, long startedAtMs, long endedAtMs,
+                           long triggerCount, String playerUuid, String playerName, String gameType,
+                           String serverAddress, String mcVersion, Long memBytes) {
 
         /** Captures the current state of the task. */
         public static Snapshot of(ScriptTask task) {
-            return new Snapshot(task.taskId, task.macro, task.category, task.status,
+            return new Snapshot(task.taskId, task.packageId, task.macro, task.category, task.status,
                     task.startedBy, task.startedAtMs, task.endedAtMs, task.triggerCount.get(),
                     task.playerUuid, task.playerName, task.gameType, task.serverAddress,
                     task.mcVersion,

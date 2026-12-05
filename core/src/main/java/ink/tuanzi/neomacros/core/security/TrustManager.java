@@ -41,7 +41,7 @@ public final class TrustManager {
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /** One pending first-load trust question. */
-    public record TrustPrompt(String scriptName, String contentHash, List<String> requested) {
+    public record TrustPrompt(String packageId, String contentHash, List<String> requested) {
     }
 
     /** Creates the manager over the persisted trust table. */
@@ -73,12 +73,12 @@ public final class TrustManager {
      * which case it runs denied silently; no declaration means an
      * all-allowing view for the base surface. Every declared view is a live
      * {@link PermissionView.GrantableView} registered per hash, so a runtime
-     * grant flips the running script's members without a reload. The script
-     * name rides on the prompt so the prompt UI can label it. Two scripts
+     * grant flips the running script's members without a reload. The package
+     * id rides on the prompt so the prompt UI can label it. Two scripts
      * sharing one content hash share the live view; the last load wins the
      * registration.
      */
-    public PermissionView viewFor(String scriptName, String contentHash, List<String> declared) {
+    public PermissionView viewFor(String packageId, String contentHash, List<String> declared) {
         List<String> effective = declared == null ? List.of() : declared;
         if (effective.isEmpty()) {
             return PermissionView.ALLOW_ALL;
@@ -88,7 +88,7 @@ public final class TrustManager {
                 granted ? new java.util.HashSet<>(effective) : java.util.Set.of());
         liveViews.put(contentHash, view);
         if (!granted && !sessionDenials.contains(contentHash)) {
-            var prompt = new TrustPrompt(scriptName, contentHash, List.copyOf(effective));
+            var prompt = new TrustPrompt(packageId, contentHash, List.copyOf(effective));
             for (Consumer<TrustPrompt> listener : promptListeners) {
                 listener.accept(prompt);
             }
@@ -96,7 +96,7 @@ public final class TrustManager {
         return view;
     }
 
-    /** Hash-only variant for callers without a script name. */
+    /** Hash-only variant for callers without a package id. */
     public PermissionView viewFor(String contentHash, List<String> declared) {
         return viewFor(null, contentHash, declared);
     }

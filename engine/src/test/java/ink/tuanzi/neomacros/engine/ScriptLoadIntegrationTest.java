@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -174,7 +175,8 @@ class ScriptLoadIntegrationTest {
 
         assertTrue(chatLines.contains("log:COUNT-7"), "chat lines were: " + chatLines);
         ScriptApiEnvironment.closeStorages();
-        assertTrue(Files.exists(storageDir.resolve("storer.json")),
+        // The store is keyed by the package id, so the file follows it.
+        assertTrue(Files.exists(storageDir.resolve("test.storer.json")),
                 "storage file should be flushed on closeStorages");
     }
 
@@ -205,20 +207,68 @@ class ScriptLoadIntegrationTest {
                 "sleep promise should resolve; chat lines were: " + chatLines);
     }
 
-    /** Writes one script folder (manifest + index.js) and returns its discovery entry. */
+    @Test
+    void twoAuthorsSharingABareNameLoadSideBySide(@TempDir Path storageDir) throws Exception {
+        ScriptApiEnvironment.installStorage(storageDir);
+        var manager = new ink.tuanzi.neomacros.core.module.ModuleManager(
+                runtime, registry, PermissionView.ALLOW_ALL, scriptsDir, m -> { });
+        var alice = writeEntry(manager, "alice", "shared", String.join("\n",
+                "neo.storage.put('who', 'alice');",
+                "neo.chat.log('FROM-' + neo.storage.get('who'));",
+                "export function startup() {}",
+                ""));
+        var bob = writeEntry(manager, "bob", "shared", String.join("\n",
+                "neo.storage.put('who', 'bob');",
+                "neo.chat.log('FROM-' + neo.storage.get('who'));",
+                "export function startup() {}",
+                ""));
+
+        var loadedAlice = manager.load(alice);
+        var loadedBob = manager.load(bob);
+
+        // Both stay discovered and loaded; the bare name only labels them.
+        assertEquals(2, manager.entries().size());
+        assertTrue(manager.loaded("alice.shared").isPresent());
+        assertTrue(manager.loaded("bob.shared").isPresent());
+        assertEquals("shared", loadedAlice.meta().name());
+        assertEquals("shared", loadedBob.meta().name());
+        // Each script reads back what it wrote: the stores are not shared by name.
+        assertEventually(() -> chatLines.contains("log:FROM-alice")
+                && chatLines.contains("log:FROM-bob"), "chat lines were: " + chatLines);
+        ScriptApiEnvironment.closeStorages();
+        assertTrue(Files.exists(storageDir.resolve("alice.shared.json")));
+        assertTrue(Files.exists(storageDir.resolve("bob.shared.json")));
+        assertFalse(Files.exists(storageDir.resolve("shared.json")), "no bare-name store");
+    }
+
+    /**
+     * Writes one script folder (manifest + index.js) for {@code test.<name>}
+     * and returns its discovery entry.
+     */
     private ink.tuanzi.neomacros.core.module.ScriptEntry writeEntry(
             ink.tuanzi.neomacros.core.module.ModuleManager manager, String name, String source)
             throws Exception {
-        Path folder = scriptsDir.resolve("event").resolve(name);
+        return writeEntry(manager, "test", name, source);
+    }
+
+    /** Writes one script folder for {@code <author>.<name>} and returns its discovery entry. */
+    private ink.tuanzi.neomacros.core.module.ScriptEntry writeEntry(
+            ink.tuanzi.neomacros.core.module.ModuleManager manager, String author, String name,
+            String source) throws Exception {
+        // Identity follows the shared slug rule so the fixture is born in the
+        // package_id format (no first-discovery migration involved).
+        String slug = ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator.slug(name);
+        String pkgId = author + "." + slug;
+        Path folder = scriptsDir.resolve("event").resolve(pkgId);
         Files.createDirectories(folder);
         Files.writeString(folder.resolve("neomacro.yml"),
-                "name: " + name + "\nversion: 1.0.0\nauthor: test\n"
+                "package_id: " + pkgId + "\nname: " + slug + "\nversion: 1.0.0\nauthor: " + author + "\n"
                         + "config:\n  event:\n    on: [tick]\n");
         Files.writeString(folder.resolve("index.js"), source);
         return manager.discover().stream()
-                .filter(e -> e.name().equals(name))
+                .filter(e -> e.id().equals(pkgId))
                 .findFirst()
-                .orElseThrow(() -> new AssertionError("entry not discovered: " + name));
+                .orElseThrow(() -> new AssertionError("entry not discovered: " + pkgId));
     }
 
     private static void assertEventually(java.util.function.Supplier<Boolean> condition, String message)

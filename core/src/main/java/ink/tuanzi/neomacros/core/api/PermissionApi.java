@@ -123,7 +123,7 @@ public final class PermissionApi {
             throw new PermissionError("content hash unavailable; cannot grant permission");
         }
         return requests.submit(new PermissionRequests.PermissionRequest(
-                UUID.randomUUID().toString(), owner.entry().name(), hash, caps, declared,
+                UUID.randomUUID().toString(), owner.id(), hash, caps, declared,
                 true, owner.entry().manifest().description()));
     }
 

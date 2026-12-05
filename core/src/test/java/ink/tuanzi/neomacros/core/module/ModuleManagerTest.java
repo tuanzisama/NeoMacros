@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -71,13 +72,13 @@ class ModuleManagerTest {
                     }
                     imported.add(moduleName);
                     // The attribution marker lives on the context loop thread.
-                    var ownerName = new java.util.concurrent.CompletableFuture<String>();
+                    var ownerKey = new java.util.concurrent.CompletableFuture<String>();
                     sessionContext.loop().execute(() -> {
                         LoadedModule owner = LoadTracker.current();
-                        ownerName.complete(owner != null ? owner.meta().name() : "(none)");
+                        ownerKey.complete(owner != null ? owner.id() : "(none)");
                     });
                     try {
-                        trackerOwnerAtImport.add(ownerName.get(5, java.util.concurrent.TimeUnit.SECONDS));
+                        trackerOwnerAtImport.add(ownerKey.get(5, java.util.concurrent.TimeUnit.SECONDS));
                     } catch (Exception e) {
                         trackerOwnerAtImport.add("(unreadable)");
                     }
@@ -164,12 +165,17 @@ class ModuleManagerTest {
              ModuleManager manager = manager(rt, root, m -> { })) {
             LoadedModule module = manager.loadPhase(ScriptMeta.Lifecycle.WORLD).get(0);
 
+            // The package id is the runtime key; the bare name only labels the module.
+            assertEquals("tester.hello", module.id());
+            assertEquals("tester.hello", module.meta().id());
+            assertEquals("tester.hello", module.meta().packageId());
             assertEquals("hello", module.meta().name());
             assertEquals("tester.hello", module.entry().packageId());
             assertEquals("1.0.0", module.meta().version());
             assertEquals(ScriptMeta.Lifecycle.WORLD, module.meta().lifecycle());
             assertEquals(List.of("fs"), module.meta().permissions());
-            assertTrue(manager.loaded("hello").isPresent());
+            assertTrue(manager.loaded("tester.hello").isPresent());
+            assertTrue(manager.loaded("hello").isEmpty(), "the bare name is not a runtime key");
             assertEquals(ScriptCategory.EVENT, module.entry().category());
             assertFalse(module.context().isClosed());
         }
@@ -181,13 +187,19 @@ class ModuleManagerTest {
                 MANIFEST.formatted("gated") + EVENT_CONFIG + "permissions:\n  - fs\n", "// stub");
         var engine = new StubEngine();
         var view = new PermissionView.GrantableView(java.util.Set.of());
+        List<String> resolvedIds = new ArrayList<>();
 
         try (ScriptRuntime rt = runtime(engine);
              ModuleManager manager = new ModuleManager(rt, new BindingRegistry("26.3"),
-                     (name, declared) -> new PermissionViewResolver.ResolvedPermissions(view, "hash-gated"),
+                     (id, declared) -> {
+                         resolvedIds.add(id);
+                         return new PermissionViewResolver.ResolvedPermissions(view, "hash-gated");
+                     },
                      root, m -> { })) {
             LoadedModule module = manager.loadPhase(ScriptMeta.Lifecycle.WORLD).get(0);
 
+            // The trust gate is asked for the package id, never for the bare name.
+            assertEquals(List.of("tester.gated"), resolvedIds);
             assertSame(view, module.permissionView(),
                     "the module holds the resolver's live view (runtime grants reach it)");
             assertEquals("hash-gated", module.contentHash(),
@@ -205,12 +217,12 @@ class ModuleManagerTest {
         try (ScriptRuntime rt = runtime(engine);
              ModuleManager manager = manager(rt, root, m -> { })) {
             manager.loadPhase(ScriptMeta.Lifecycle.ALWAYS);
-            assertTrue(manager.loaded("svc").isPresent());
-            assertTrue(manager.loaded("key").isEmpty());
+            assertTrue(manager.loaded("tester.svc").isPresent());
+            assertTrue(manager.loaded("tester.key").isEmpty());
 
             manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
-            assertTrue(manager.loaded("key").isPresent());
-            assertEquals(ScriptMeta.Lifecycle.ALWAYS, manager.loaded("svc").get().meta().lifecycle());
+            assertTrue(manager.loaded("tester.key").isPresent());
+            assertEquals(ScriptMeta.Lifecycle.ALWAYS, manager.loaded("tester.svc").get().meta().lifecycle());
         }
     }
 
@@ -223,10 +235,10 @@ class ModuleManagerTest {
         try (ScriptRuntime rt = runtime(engine);
              ModuleManager manager = manager(rt, root, m -> { })) {
             manager.loadPhase(ScriptMeta.Lifecycle.ALWAYS);
-            assertTrue(manager.loaded("late").isEmpty());
+            assertTrue(manager.loaded("tester.late").isEmpty());
             manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
-            assertTrue(manager.loaded("late").isPresent());
-            assertEquals(ScriptMeta.Lifecycle.WORLD, manager.loaded("late").get().meta().lifecycle());
+            assertTrue(manager.loaded("tester.late").isPresent());
+            assertEquals(ScriptMeta.Lifecycle.WORLD, manager.loaded("tester.late").get().meta().lifecycle());
         }
     }
 
@@ -243,11 +255,11 @@ class ModuleManagerTest {
             AtomicReference<Object> received = new AtomicReference<>();
             module.track(bus.on("tick", p -> received.set( p instanceof ink.tuanzi.neomacros.core.event.EventPayloadEnvelope env ? env.payload() : p)));
 
-            manager.unload("beta");
+            manager.unload("tester.beta");
 
             assertTrue(module.context().isClosed());
             assertEquals(1, disposeCalls.get());
-            assertTrue(manager.loaded("beta").isEmpty());
+            assertTrue(manager.loaded("tester.beta").isEmpty());
             // Unsubscribed handles no longer receive publishes.
             bus.publish("tick", 1L);
             assertTrue(received.get() == null);
@@ -259,23 +271,69 @@ class ModuleManagerTest {
         writeScript(root, "no_manifest", null, "// stub");
         writeScript(root, "no_author", "name: x\nversion: 1.0.0\n", "// stub");
         writeScript(root, "tester.no_entry", MANIFEST.formatted("no_entry") + EVENT_CONFIG, null);
-        writeScript(root, "tester.dup", MANIFEST.formatted("dup"), "// stub");
-        writeScript(root, "other.dup",
-                "package_id: other.dup\nname: dup\nversion: 1.0.0\nauthor: other\n" + KEYPRESS_CONFIG, "// stub");
         writeScript(root, "tester.good", MANIFEST.formatted("good") + EVENT_CONFIG, "// stub");
         var engine = new StubEngine();
 
         try (ScriptRuntime rt = runtime(engine);
              ModuleManager manager = manager(rt, root, m -> { })) {
             manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
-            assertTrue(manager.loaded("good").isPresent());
+            assertTrue(manager.loaded("tester.good").isPresent());
 
             List<String> messages = manager.errors().stream().map(ScriptLoadError::message).toList();
-            assertEquals(4, manager.errors().size());
+            assertEquals(3, manager.errors().size());
             assertTrue(messages.stream().anyMatch(m -> m.contains("no neomacro")));
             assertTrue(messages.stream().anyMatch(m -> m.contains("'author'")));
             assertTrue(messages.stream().anyMatch(m -> m.contains("no entry file")));
-            assertTrue(messages.stream().anyMatch(m -> m.contains("duplicate script name 'dup'")));
+        }
+    }
+
+    @Test
+    void differentAuthorsMayShareABareName(@TempDir Path root) throws Exception {
+        // The package id is the only uniqueness key: both packages carry the
+        // bare name "shared" and neither is rejected.
+        String manifest = """
+                package_id: %1$s.shared
+                name: shared
+                version: 1.0.0
+                author: %1$s
+                """;
+        writeScript(root, "alice.shared", manifest.formatted("alice")
+                + "config:\n  keypress:\n    key_code: key.keyboard.j\n", "// stub");
+        writeScript(root, "bob.shared", manifest.formatted("bob")
+                + "config:\n  keypress:\n    key_code: key.keyboard.k\n", "// stub");
+        var engine = new StubEngine();
+
+        try (ScriptRuntime rt = runtime(engine);
+             ModuleManager manager = manager(rt, root, m -> { })) {
+            manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
+
+            assertEquals(2, manager.discover().size());
+            assertTrue(manager.errors().isEmpty(), "errors were: " + manager.errors());
+            LoadedModule alice = manager.loaded("alice.shared").orElseThrow();
+            LoadedModule bob = manager.loaded("bob.shared").orElseThrow();
+            assertEquals("shared", alice.meta().name());
+            assertEquals("shared", bob.meta().name());
+            assertNotSame(alice, bob);
+            assertEquals("key.keyboard.j", alice.entry().effectiveKey(Map.of()));
+            assertEquals("key.keyboard.k", bob.entry().effectiveKey(Map.of()));
+            // Key overrides are read by package id, so one author's rebind
+            // never leaks onto the other author's same-named package.
+            assertEquals("key.keyboard.z",
+                    alice.entry().effectiveKey(Map.of("alice.shared", "key.keyboard.z")));
+            assertEquals("key.keyboard.k",
+                    bob.entry().effectiveKey(Map.of("alice.shared", "key.keyboard.z")));
+
+            // Triggers, reload, and unload address exactly one of the two.
+            engine.exposeStartup.set(true);
+            assertTrue(manager.trigger("bob.shared", Map.of("who", "bob")));
+            assertFalse(manager.trigger("shared", Map.of()), "the bare name is not a key");
+            assertEventually(() -> engine.invokedPayloads.size() == 1,
+                    "payloads were: " + engine.invokedPayloads);
+            assertEquals(Map.of("who", "bob"), engine.invokedPayloads.get(0));
+
+            manager.unload("alice.shared");
+            assertTrue(manager.loaded("alice.shared").isEmpty());
+            assertTrue(manager.loaded("bob.shared").isPresent());
         }
     }
 
@@ -288,8 +346,8 @@ class ModuleManagerTest {
         try (ScriptRuntime rt = runtime(engine);
              ModuleManager manager = manager(rt, root, m -> { })) {
             manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
-            assertTrue(manager.loaded("bare").isEmpty());
-            assertTrue(manager.loaded("fine").isPresent());
+            assertTrue(manager.loaded("tester.bare").isEmpty());
+            assertTrue(manager.loaded("tester.fine").isPresent());
             assertTrue(manager.errors().stream()
                     .anyMatch(e -> e.message().contains("config.keypress")));
         }
@@ -308,8 +366,8 @@ class ModuleManagerTest {
         try (ScriptRuntime rt = runtime(engine);
              ModuleManager manager = manager(rt, root, m -> { })) {
             manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
-            assertTrue(manager.loaded("custom").isPresent());
-            assertTrue(manager.loaded("custom").get().source()
+            assertTrue(manager.loaded("tester.custom").isPresent());
+            assertTrue(manager.loaded("tester.custom").get().source()
                     .endsWith(root.resolve("tester.custom").resolve("run").resolve("start.js")));
         }
     }
@@ -326,7 +384,7 @@ class ModuleManagerTest {
         try (ScriptRuntime rt = runtime(engine);
              ModuleManager manager = manager(rt, root, m -> { })) {
             manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
-            assertTrue(manager.loaded("escape").isEmpty());
+            assertTrue(manager.loaded("tester.escape").isEmpty());
             assertTrue(manager.errors().stream().anyMatch(e -> e.message().contains("no entry file")));
         }
     }
@@ -339,14 +397,14 @@ class ModuleManagerTest {
         try (ScriptRuntime rt = runtime(engine);
              ModuleManager manager = manager(rt, root, m -> { })) {
             manager.loadPhase(ScriptMeta.Lifecycle.ALWAYS);
-            assertTrue(manager.loaded("gamma").isEmpty());
+            assertTrue(manager.loaded("tester.gamma").isEmpty());
             // Pre-filtered before load: no phantom module ever instantiated.
             assertTrue(engine.imported.isEmpty());
         }
     }
 
     @Test
-    void loadByNameStartsManualScripts(@TempDir Path root) throws Exception {
+    void loadByIdStartsManualScripts(@TempDir Path root) throws Exception {
         writeScript(root, "tester.manual",
                 MANIFEST.formatted("manual") + "config:\n  service:\n    lifecycle: manual\n", "// stub");
         var engine = new StubEngine();
@@ -354,10 +412,10 @@ class ModuleManagerTest {
         try (ScriptRuntime rt = runtime(engine);
              ModuleManager manager = manager(rt, root, m -> { })) {
             manager.loadPhase(ScriptMeta.Lifecycle.ALWAYS);
-            assertTrue(manager.loaded("manual").isEmpty());
-            assertTrue(manager.loadByName("manual").isPresent());
-            assertTrue(manager.loaded("manual").isPresent());
-            assertTrue(manager.loadByName("unknown").isEmpty());
+            assertTrue(manager.loaded("tester.manual").isEmpty());
+            assertTrue(manager.loadById("tester.manual").isPresent());
+            assertTrue(manager.loaded("tester.manual").isPresent());
+            assertTrue(manager.loadById("unknown").isEmpty());
         }
     }
 
@@ -386,8 +444,8 @@ class ModuleManagerTest {
             manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
             engine.exposeStartup.set(true);
 
-            assertTrue(manager.trigger("ping", Map.of("key", "key.keyboard.j")));
-            assertFalse(manager.trigger("absent", Map.of()));
+            assertTrue(manager.trigger("tester.ping", Map.of("key", "key.keyboard.j")));
+            assertFalse(manager.trigger("tester.absent", Map.of()));
             // Let the queued invocation run on the context loop.
             assertEventually(() -> engine.invokedPayloads.size() == 1,
                     "payloads were: " + engine.invokedPayloads);
@@ -403,7 +461,7 @@ class ModuleManagerTest {
              ModuleManager manager = manager(rt, root, m -> { })) {
             manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
             engine.exposeStartup.set(true);
-            LoadedModule module = manager.loaded("sub").get();
+            LoadedModule module = manager.loaded("tester.sub").get();
 
             rt.eventBus().publish("tick", Map.of("n", 1));
 
@@ -412,7 +470,7 @@ class ModuleManagerTest {
             assertEquals(Map.of("n", 1), engine.invokedPayloads.get(0));
 
             // Unload tears the auto-subscription down: no further dispatch.
-            manager.unload("sub");
+            manager.unload("tester.sub");
             rt.eventBus().publish("tick", Map.of("n", 2));
             Thread.sleep(100);
             assertEquals(1, engine.invokedPayloads.size(),
@@ -433,11 +491,17 @@ class ModuleManagerTest {
         try (ScriptRuntime rt = runtime(engine);
              ModuleManager manager = manager(rt, root, m -> { })) {
             List<String> loadErrors = new ArrayList<>();
-            manager.onLoadError((name, error) -> loadErrors.add(error.getMessage()));
+            List<String> failedIds = new ArrayList<>();
+            manager.onLoadError((id, error) -> {
+                failedIds.add(id);
+                loadErrors.add(error.getMessage());
+            });
             manager.withEventCatalog(catalog);
             manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
-            assertTrue(manager.loaded("bad_event").isEmpty());
-            assertTrue(manager.loaded("good_event").isPresent());
+            assertTrue(manager.loaded("tester.bad_event").isEmpty());
+            assertTrue(manager.loaded("tester.good_event").isPresent());
+            // Surfaces key their per-module error state by package id.
+            assertEquals(List.of("tester.bad_event"), failedIds);
             assertEquals(1, loadErrors.size());
             assertTrue(loadErrors.get(0).contains("unknown event 'totally:bogus'"), loadErrors.get(0));
             assertTrue(loadErrors.get(0).contains("available events:"), loadErrors.get(0));
@@ -454,9 +518,9 @@ class ModuleManagerTest {
         try (ScriptRuntime rt = runtime(engine);
              ModuleManager manager = manager(rt, root, m -> { })) {
             List<String> loadErrors = new ArrayList<>();
-            manager.onLoadError((name, error) -> loadErrors.add(error.getMessage()));
+            manager.onLoadError((id, error) -> loadErrors.add(error.getMessage()));
             manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
-            assertTrue(manager.loaded("old_style").isEmpty());
+            assertTrue(manager.loaded("tester.old_style").isEmpty());
             assertEquals(1, loadErrors.size());
             assertTrue(loadErrors.get(0).contains("must export"), loadErrors.get(0));
             assertTrue(loadErrors.get(0).contains("startup"), loadErrors.get(0));
@@ -486,11 +550,11 @@ class ModuleManagerTest {
 
         try (ScriptRuntime rt = runtime(engine);
              ModuleManager manager = manager(rt, root, m -> { })) {
-            manager.withAutoloadFilter(name -> name.equals("enabled_one"));
+            manager.withAutoloadFilter(id -> id.equals("tester.enabled_one"));
             manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
-            assertTrue(manager.loaded("enabled_one").isPresent());
-            assertTrue(manager.loaded("disabled_one").isEmpty());
-            assertTrue(manager.loadByName("disabled_one").isEmpty());
+            assertTrue(manager.loaded("tester.enabled_one").isPresent());
+            assertTrue(manager.loaded("tester.disabled_one").isEmpty());
+            assertTrue(manager.loadById("tester.disabled_one").isEmpty());
         }
     }
 
@@ -513,13 +577,17 @@ class ModuleManagerTest {
                     .filter(t -> t.macro().equals("ping")).findFirst().orElseThrow();
             var boot = tasks.activeTasks().stream()
                     .filter(t -> t.macro().equals("boot")).findFirst().orElseThrow();
+            // Tasks carry the package id (the key panel actions unload by)
+            // next to the display name.
+            assertEquals("tester.ping", ping.packageId());
+            assertEquals("tester.boot", boot.packageId());
 
-            manager.trigger("ping", Map.of("key", "key.keyboard.j"));
+            manager.trigger("tester.ping", Map.of("key", "key.keyboard.j"));
             assertEventually(() -> ping.triggerCount() == 1, "trigger count was " + ping.triggerCount());
             // The service activation call counts as its first trigger.
             assertEventually(() -> boot.triggerCount() == 1, "service trigger count was " + boot.triggerCount());
 
-            manager.unload("ping");
+            manager.unload("tester.ping");
             assertEquals(1, tasks.activeTasks().size());
             assertEquals(1, tasks.historyTasks().size());
             assertEquals(ink.tuanzi.neomacros.core.task.ScriptTask.Status.STOPPED,
@@ -537,22 +605,22 @@ class ModuleManagerTest {
         try (ScriptRuntime rt = runtime(engine);
              ModuleManager manager = manager(rt, root, m -> { })) {
             manager.checkForChanges(); // first scan only registers
-            assertTrue(manager.loaded("watched").isEmpty());
+            assertTrue(manager.loaded("tester.watched").isEmpty());
 
             manager.checkForChanges(); // unchanged fingerprint, still nothing
-            assertTrue(manager.loaded("watched").isEmpty());
+            assertTrue(manager.loaded("tester.watched").isEmpty());
 
             // A new folder appears.
             writeScript(root, "tester.fresh", MANIFEST.formatted("fresh") + EVENT_CONFIG, "// stub");
             manager.checkForChanges();
-            assertTrue(manager.loaded("fresh").isPresent());
+            assertTrue(manager.loaded("tester.fresh").isPresent());
 
             // A file inside the folder changes (mtime bump): a known but
             // previously unwatched-load folder loads on change.
             Path entry = root.resolve("tester.watched").resolve("index.js");
             Files.setLastModifiedTime(entry, FileTime.fromMillis(System.currentTimeMillis() + 4000));
             manager.checkForChanges();
-            assertTrue(manager.loaded("watched").isPresent());
+            assertTrue(manager.loaded("tester.watched").isPresent());
             assertEquals(1, engine.imported.stream().filter("watched"::equals).count());
 
             // A second change reloads it.
@@ -563,7 +631,7 @@ class ModuleManagerTest {
             // The folder disappears.
             deleteRecursively(root.resolve("tester.fresh"));
             manager.checkForChanges();
-            assertTrue(manager.loaded("fresh").isEmpty());
+            assertTrue(manager.loaded("tester.fresh").isEmpty());
         }
     }
 
@@ -578,7 +646,7 @@ class ModuleManagerTest {
             manager.onLoad(m -> events.add("load:" + m.meta().name()));
             manager.onUnload(m -> events.add("unload:" + m.meta().name()));
             manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
-            manager.unload("listened");
+            manager.unload("tester.listened");
             assertEquals(List.of("load:listened", "unload:listened"), events);
         }
     }
@@ -591,7 +659,8 @@ class ModuleManagerTest {
         try (ScriptRuntime rt = runtime(engine);
              ModuleManager manager = manager(rt, root, m -> { })) {
             manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
-            assertEquals(List.of("epsilon"), engine.trackerOwnerAtImport);
+            // The marker is the loaded module, addressed by its package id.
+            assertEquals(List.of("tester.epsilon"), engine.trackerOwnerAtImport);
         }
     }
 
@@ -623,10 +692,10 @@ class ModuleManagerTest {
         try (ScriptRuntime rt = runtime(engine);
              ModuleManager manager = manager(rt, root, m -> { })) {
             manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
-            assertTrue(manager.loaded("matched").isPresent());
+            assertTrue(manager.loaded("tester.matched").isPresent());
             assertEquals(ScriptCategory.EVENT,
-                    manager.loaded("matched").get().entry().category());
-            assertTrue(manager.loaded("declared").isEmpty());
+                    manager.loaded("tester.matched").get().entry().category());
+            assertTrue(manager.loaded("tester.declared").isEmpty());
             assertTrue(manager.errors().stream()
                     .anyMatch(e -> e.message().contains("config.keypress")));
         }
@@ -641,7 +710,7 @@ class ModuleManagerTest {
         try (ScriptRuntime rt = runtime(engine);
              ModuleManager manager = manager(rt, root, m -> { })) {
             manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
-            assertTrue(manager.loaded("bogus").isEmpty());
+            assertTrue(manager.loaded("tester.bogus").isEmpty());
             assertTrue(manager.errors().stream().anyMatch(e -> e.message()
                     .contains("must be one of keypress, event, services")));
         }
@@ -657,9 +726,9 @@ class ModuleManagerTest {
              ModuleManager manager = manager(rt, root, m -> { })) {
             manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
 
-            assertTrue(manager.loaded("legacy").isPresent());
+            assertTrue(manager.loaded("tester.legacy").isPresent());
             assertEquals(ScriptCategory.EVENT,
-                    manager.loaded("legacy").get().entry().category());
+                    manager.loaded("tester.legacy").get().entry().category());
             // The folder moved to the macros root and its manifest declares the type.
             assertFalse(Files.exists(root.resolve("event")));
             assertTrue(Files.isDirectory(root.resolve("tester.legacy")));
@@ -682,10 +751,35 @@ class ModuleManagerTest {
             manager.loadPhase(ScriptMeta.Lifecycle.ALWAYS);
 
             // The root copy loads; the legacy copy is untouched for manual resolution.
-            assertTrue(manager.loaded("dup").isPresent());
+            assertTrue(manager.loaded("tester.dup").isPresent());
             assertTrue(Files.isDirectory(root.resolve("services").resolve("tester.dup")));
             assertTrue(warnings.stream().anyMatch(w -> w.contains("already exists at the macros root")),
                     "warnings were: " + warnings);
+        }
+    }
+
+    @Test
+    void discoveryListenersSeeTheValidEntriesOnEveryScan(@TempDir Path root) throws Exception {
+        writeScript(root, "tester.seen", MANIFEST.formatted("seen") + EVENT_CONFIG, "// stub");
+        writeScript(root, "tester.broken", null, "// stub");
+        List<List<String>> scans = new ArrayList<>();
+        var engine = new StubEngine();
+
+        try (ScriptRuntime rt = runtime(engine);
+             ModuleManager manager = manager(rt, root, m -> { })) {
+            manager.onDiscovered(entries -> scans.add(entries.stream().map(ScriptEntry::id).toList()));
+
+            assertEquals(1, manager.discover().size());
+            // A second scan fires the listeners again (the host moves legacy
+            // per-package state here and must also see late arrivals).
+            manager.discover();
+            assertEquals(List.of(List.of("tester.seen"), List.of("tester.seen")), scans,
+                    "only valid entries reach the listeners, identified by package id");
+            // Loading goes through discovery too, so the hook runs before any load.
+            scans.clear();
+            manager.loadPhase(ScriptMeta.Lifecycle.WORLD);
+            assertEquals(1, scans.size());
+            assertTrue(manager.loaded("tester.seen").isPresent());
         }
     }
 

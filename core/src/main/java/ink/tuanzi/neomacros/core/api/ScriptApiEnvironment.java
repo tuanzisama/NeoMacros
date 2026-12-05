@@ -63,13 +63,16 @@ public final class ScriptApiEnvironment {
         return fn != null ? fn.apply(value) : value;
     }
 
-    /** The (cached) store for one script manifest name. */
-    public static ModuleStorage storageFor(String scriptName) {
+    /**
+     * The (cached) store of one module, keyed by its package id; the backing
+     * file is {@code <package_id>.json} under the storage directory.
+     */
+    public static ModuleStorage storageFor(String packageId) {
         Path dir = storageDir;
         if (dir == null) {
             throw new IllegalStateException("script API environment not installed");
         }
-        return STORAGES.computeIfAbsent(scriptName,
+        return STORAGES.computeIfAbsent(packageId,
                 n -> new ModuleStorage(dir, n, 500, m -> { }));
     }
 

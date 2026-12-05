@@ -171,10 +171,10 @@ public final class NetApi {
         return fetch(url, init);
     }
 
-    /** The macro owning the calling context loop, or null outside macros. */
+    /** The display name of the macro owning the calling context loop, or null outside macros. */
     private static String traceInitiator() {
         var module = LoadTracker.current();
-        return module != null ? module.entry().name() : null;
+        return module != null ? module.meta().name() : null;
     }
 
     /** The calling macro's entry script path, or null outside macros. */

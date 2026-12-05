@@ -70,6 +70,11 @@ public final class LoadedModule implements AutoCloseable {
         return entry;
     }
 
+    /** The runtime key of this module: its package id. */
+    public String id() {
+        return entry.id();
+    }
+
     /** The module manifest. */
     public ScriptMeta meta() {
         return meta;
@@ -100,7 +105,7 @@ public final class LoadedModule implements AutoCloseable {
     public EvalOutcome evaluate(String expression) throws ScriptError {
         ScriptEngine.EngineSession current = session;
         if (current == null) {
-            throw new ScriptError("module '" + entry.name() + "' has no engine session");
+            throw new ScriptError("module '" + entry.id() + "' has no engine session");
         }
         return current.eval(expression);
     }

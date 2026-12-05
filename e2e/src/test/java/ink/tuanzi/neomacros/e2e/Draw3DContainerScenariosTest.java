@@ -1,6 +1,7 @@
 package ink.tuanzi.neomacros.e2e;
 
 import ink.tuanzi.neomacros.e2e.harness.E2ERuntime;
+import ink.tuanzi.neomacros.e2e.harness.ScriptFixtures;
 import ink.tuanzi.neomacros.e2e.harness.StubAdapter;
 import ink.tuanzi.neomacros.e2e.harness.TestBridge;
 import ink.tuanzi.neomacros.port.model.ShapeSpec;
@@ -29,19 +30,7 @@ class Draw3DContainerScenariosTest {
 
     /** Writes one flat event-type script folder (manifest + index.js). */
     private static void fixture(Path scriptsDir, String name, String source) throws Exception {
-        String stem = name.endsWith(".js") ? name.substring(0, name.length() - 3) : name;
-        Path folder = scriptsDir.resolve(stem);
-        Files.createDirectories(folder);
-        Files.writeString(folder.resolve("neomacro.yml"), String.join("\n",
-                "name: " + stem,
-                "version: 1.0.0",
-                "author: e2e",
-                "category: event",
-                "config:",
-                "  event:",
-                "    on: [game:start]",
-                ""));
-        Files.writeString(folder.resolve("index.js"), source + "\nexport function startup() {}\n");
+    ScriptFixtures.write(scriptsDir, name, source);
     }
 
     /** Polls the bridge until the scenario report lands or the deadline passes. */
@@ -105,6 +94,7 @@ class Draw3DContainerScenariosTest {
                     ""));
 
             e2e.loadScript(dir.resolve("scripts").resolve("g033-draw3d.js"));
+            String owner = ScriptFixtures.packageId("g033-draw3d");
             e2e.adapter().lifecyclePort().fireGameStart();
             e2e.awaitSettle();
 
@@ -116,14 +106,14 @@ class Draw3DContainerScenariosTest {
             List<StubAdapter.StubDraw3D.KeyedShape> keyed = draw3d.keyedShapes();
 
             // Owner namespacing: every write of this module is prefixed.
-            assertTrue(keyed.stream().allMatch(entry -> entry.layerId().startsWith("g033_draw3d:")),
+            assertTrue(keyed.stream().allMatch(entry -> entry.layerId().startsWith(owner + ":")),
                     "all keyed writes must be owner-namespaced: " + keyed);
 
             // Box element: created under an element id with the packed colours
             // the script set (zero-alpha rule applied on the way in).
             assertTrue(keyed.stream().anyMatch(entry ->
                     "put".equals(entry.op())
-                            && "g033_draw3d:g033".equals(entry.layerId())
+                            && (owner + ":g033").equals(entry.layerId())
                             && entry.shapeId().startsWith("e")
                             && entry.spec() instanceof ShapeSpec.Box box
                             && box.argbColor() == 0xFFFF0000
@@ -133,7 +123,7 @@ class Draw3DContainerScenariosTest {
             // The alpha mutation re-puts the same element id with alpha 64.
             assertTrue(keyed.stream().anyMatch(entry ->
                     "put".equals(entry.op())
-                            && "g033_draw3d:g033".equals(entry.layerId())
+                            && (owner + ":g033").equals(entry.layerId())
                             && entry.shapeId().startsWith("e")
                             && entry.spec() instanceof ShapeSpec.Box box
                             && box.argbColor() == 0x40FF0000), "box upsert missing");
@@ -149,7 +139,7 @@ class Draw3DContainerScenariosTest {
             assertTrue(keyed.stream().anyMatch(entry ->
                     "remove".equals(entry.op())
                             && linePut.shapeId().equals(entry.shapeId())
-                            && "g033_draw3d:g033".equals(entry.layerId())),
+                            && (owner + ":g033").equals(entry.layerId())),
             "line remove missing: " + keyed);
             assertTrue(keyed.stream().anyMatch(entry ->
                     "put".equals(entry.op())
@@ -160,7 +150,7 @@ class Draw3DContainerScenariosTest {
             // The immediate primitive lands as a raw-id box on its own layer.
             assertTrue(keyed.stream().anyMatch(entry ->
                     "put".equals(entry.op())
-                            && "g033_draw3d:legacy".equals(entry.layerId())
+                            && (owner + ":legacy").equals(entry.layerId())
                             && entry.shapeId().startsWith("r")
                             && entry.spec() instanceof ShapeSpec.Box box
                             && box.argbColor() == 0x112233), "legacy drawBox missing");
@@ -168,15 +158,15 @@ class Draw3DContainerScenariosTest {
             // Script-side clear hit the port.
             assertTrue(keyed.stream().anyMatch(entry ->
                     "clear".equals(entry.op())
-                            && "g033_draw3d:g033".equals(entry.layerId())),
+                            && (owner + ":g033").equals(entry.layerId())),
             "layer clear missing: " + keyed);
 
             // Unloading the module auto-clears every layer it owns — the
             // legacy layer (never cleared by the script) proves the hook.
-            e2e.modules().unload("g033_draw3d");
+            e2e.modules().unload(owner);
             assertTrue(draw3d.keyedShapes().stream().anyMatch(entry ->
                     "clear".equals(entry.op())
-                            && "g033_draw3d:legacy".equals(entry.layerId())),
+                            && (owner + ":legacy").equals(entry.layerId())),
             "unload must clear owned layers");
         }
     }

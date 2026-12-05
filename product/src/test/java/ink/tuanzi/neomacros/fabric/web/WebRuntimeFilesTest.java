@@ -85,7 +85,13 @@ class WebRuntimeFilesTest {
     /** Writes one flat macro folder declaring its type ({@code tester.<name>}). */
     private static void writeMacro(Path root, String category, String name)
             throws IOException {
-        String pkgId = "tester." + name;
+        writeMacro(root, category, name, "tester");
+    }
+
+    /** Writes one flat macro folder declaring its type ({@code <author>.<name>}). */
+    private static void writeMacro(Path root, String category, String name, String author)
+            throws IOException {
+        String pkgId = author + "." + name;
         Path folder = root.resolve(pkgId);
         Files.createDirectories(folder);
         String config = switch (category) {
@@ -95,7 +101,7 @@ class WebRuntimeFilesTest {
         };
         Files.writeString(folder.resolve("neomacro.yml"),
                 "package_id: \"" + pkgId + "\"\nname: \"" + name
-                        + "\"\nversion: \"1.0.0\"\nauthor: \"tester\"\n"
+                        + "\"\nversion: \"1.0.0\"\nauthor: \"" + author + "\"\n"
                         + "category: \"" + category + "\"\n" + config);
         Files.writeString(folder.resolve("index.js"), "// initial\n");
     }
@@ -478,10 +484,14 @@ class WebRuntimeFilesTest {
         assertEquals("Counts shop visits", manifest.description());
         assertTrue(Files.readString(folder.resolve("index.js")).contains("shop_reporter"));
 
-        // Cross-category duplicates, on-disk collisions, and the slug rule.
+        // Package-id duplicates and on-disk collisions.
         expect(409, () -> backend.createMacro("keypress", "tuanzi", "shop_reporter", null));
         Files.createDirectories(root.resolve("tuanzi.ghost"));
         expect(409, () -> backend.createMacro("event", "tuanzi", "ghost", null));
+        // Another author may reuse the bare name: only the package id is unique.
+        MacroView twin = backend.createMacro("keypress", "otherdev", "shop_reporter", null);
+        assertEquals("otherdev.shop_reporter", twin.packageId());
+        assertEquals("shop_reporter", twin.name());
         expect(422, () -> backend.createMacro("event", "tuanzi", "bad-name", null));
         expect(422, () -> backend.createMacro("event", "BadAuthor", "ok_name", null));
         expect(422, () -> backend.createMacro("event", "tuanzi", "bad name", null));
@@ -507,13 +517,14 @@ class WebRuntimeFilesTest {
     void deleteMacroRemovesFolderAndPersistedState() throws IOException {
         writeMacro(root, "event", "doomed");
         WebRuntime backend = backend();
-        options.autoload = new java.util.LinkedHashMap<>(Map.of("doomed", false));
-        options.keybinds = new java.util.LinkedHashMap<>(Map.of("doomed", "key.keyboard.j"));
+        // Persisted state is keyed by the package id.
+        options.autoload = new java.util.LinkedHashMap<>(Map.of("tester.doomed", false));
+        options.keybinds = new java.util.LinkedHashMap<>(Map.of("tester.doomed", "key.keyboard.j"));
         config.save();
         backend.deleteMacro("tester.doomed");
         assertFalse(Files.exists(root.resolve("tester.doomed")));
-        assertFalse(options.autoload.containsKey("doomed"));
-        assertFalse(options.keybinds.containsKey("doomed"));
+        assertFalse(options.autoload.containsKey("tester.doomed"));
+        assertFalse(options.keybinds.containsKey("tester.doomed"));
         assertFalse(Files.readString(temp.resolve("config.json")).contains("doomed"));
         expect(404, () -> backend.deleteMacro("tester.doomed"));
         expect(404, () -> backend.deleteMacro("never-existed"));
@@ -536,11 +547,33 @@ class WebRuntimeFilesTest {
         expect(409, () -> backend.macroAction("event/tester.toggler", "stop"));
         MacroView enabled = backend.macroAction("tester.toggler", "enable");
         assertTrue(enabled.enabled());
-        assertTrue(options.autoload.get("toggler"));
+        assertTrue(options.autoload.get("tester.toggler"));
         MacroView disabled = backend.macroAction("toggler", "disable");
         assertFalse(disabled.enabled());
-        assertFalse(options.autoload.get("toggler"));
+        assertFalse(options.autoload.get("tester.toggler"));
         expect(404, () -> backend.macroAction("unknown", "enable"));
+    }
+
+    @Test
+    void bareNameResolvesOnlyWhileItIdentifiesOneMacro() throws IOException {
+        writeMacro(root, "event", "shared");
+        WebRuntime backend = backend();
+        // One package carries the bare name: it still resolves by it.
+        assertTrue(backend.macroAction("shared", "enable").enabled());
+        assertEquals("tester.shared", backend.snapshot().macros().get(0).packageId());
+
+        // A second author ships the same bare name: the package id is the key
+        // and the shared bare name no longer identifies either package.
+        writeMacro(root, "event", "shared", "other");
+        assertEquals(2, backend.snapshot().macros().size());
+        expect(404, () -> backend.macroAction("shared", "disable"));
+        expect(404, () -> backend.macroAction("event/shared", "disable"));
+        expect(404, () -> backend.macroAction("event:shared", "disable"));
+        // Each package id still addresses exactly its own package.
+        assertFalse(backend.macroAction("other.shared", "disable").enabled());
+        assertTrue(backend.macroAction("tester.shared", "enable").enabled());
+        assertFalse(options.autoload.get("other.shared"));
+        assertTrue(options.autoload.get("tester.shared"));
     }
 
     // ---- reveal ---------------------------------------------------------------
@@ -642,7 +675,8 @@ class WebRuntimeFilesTest {
         ApiError missingTask = assertThrows(ApiError.class, () -> backend.restartTask(999L));
         assertEquals(404, missingTask.status());
 
-        var orphan = taskRegistry.start("deleted-macro",
+        // A task whose package no longer has a folder cannot come back.
+        var orphan = taskRegistry.start("tester.deleted_macro", "deleted-macro",
                 ink.tuanzi.neomacros.core.module.manifest.ScriptCategory.SERVICES, "manual");
         ApiError missingMacro = assertThrows(ApiError.class,
                 () -> backend.restartTask(orphan.taskId()));
@@ -673,7 +707,7 @@ class WebRuntimeFilesTest {
         liveModules.onLoadError(backend::moduleLoadError);
 
         try {
-            var loaded = liveModules.loadByName("heartbeat").orElseThrow();
+            var loaded = liveModules.loadById("tester.heartbeat").orElseThrow();
             long firstId = loaded.taskId();
             // Services fire startup() once on load (triggers=1); add a second trigger to verify reset.
             taskRegistry.countTrigger(firstId);

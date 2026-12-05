@@ -114,9 +114,9 @@ class JavaInteropIntegrationTest {
                         + "config:\n  event:\n    on: [tick]\n");
         Files.writeString(folder.resolve("index.js"), source);
         return manager.discover().stream()
-                .filter(e -> e.name().equals(slug))
+                .filter(e -> e.id().equals(pkgId))
                 .findFirst()
-                .orElseThrow(() -> new AssertionError("entry not discovered: " + slug));
+                .orElseThrow(() -> new AssertionError("entry not discovered: " + pkgId));
     }
 
     private static void assertEventually(java.util.function.Supplier<Boolean> condition,

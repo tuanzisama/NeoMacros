@@ -179,8 +179,8 @@ public final class PerformanceApi {
      * @zh 预置脚本的时间线，使起点锚定在加载时刻（早于首次调用）；bootstrap 在脚本加载时调用。
      */
     @ApiInternal
-    public static void touch(String scriptName) {
-        TIMELINES.computeIfAbsent(scriptName, key -> new PerformanceTimeline());
+    public static void touch(String packageId) {
+        TIMELINES.computeIfAbsent(packageId, key -> new PerformanceTimeline());
     }
 
     /**
@@ -190,8 +190,8 @@ public final class PerformanceApi {
      * @zh 丢弃脚本的时间线（bootstrap 卸载钩子）；此后重载将开启全新会话。
      */
     @ApiInternal
-    public static void drop(String scriptName) {
-        TIMELINES.remove(scriptName);
+    public static void drop(String packageId) {
+        TIMELINES.remove(packageId);
     }
 
     private PerformanceTimeline timeline() {
@@ -200,6 +200,6 @@ public final class PerformanceApi {
             throw new IllegalStateException(
                     "performance requires a script context (timelines are isolated per script)");
         }
-        return TIMELINES.computeIfAbsent(owner.meta().name(), key -> new PerformanceTimeline());
+        return TIMELINES.computeIfAbsent(owner.id(), key -> new PerformanceTimeline());
     }
 }

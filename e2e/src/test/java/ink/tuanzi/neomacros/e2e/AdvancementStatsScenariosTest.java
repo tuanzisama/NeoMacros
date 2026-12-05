@@ -1,6 +1,7 @@
 package ink.tuanzi.neomacros.e2e;
 
 import ink.tuanzi.neomacros.e2e.harness.E2ERuntime;
+import ink.tuanzi.neomacros.e2e.harness.ScriptFixtures;
 import ink.tuanzi.neomacros.e2e.harness.StubAdapter;
 import ink.tuanzi.neomacros.e2e.harness.TestBridge;
 import ink.tuanzi.neomacros.port.model.AdvancementData;
@@ -173,22 +174,9 @@ class AdvancementStatsScenariosTest {
                     "          'error: ' + err);",
                     "    }",
                     "  })();",
-                    "});",
-                    "export function startup() {}");
+                    "});");
 
-            Path folder = dir.resolve("scripts")
-                    .resolve("g018-advancement-stats");
-            Files.createDirectories(folder);
-            Files.writeString(folder.resolve("neomacro.yml"), String.join("\n",
-                    "name: g018-advancement-stats",
-                    "version: 1.0.0",
-                    "author: e2e",
-                    "category: event",
-                    "config:",
-                    "  event:",
-                    "    on: [game:start]",
-                    ""));
-            Files.writeString(folder.resolve("index.js"), source);
+            ScriptFixtures.write(dir.resolve("scripts"), "g018-advancement-stats.js", source);
 
             e2e.loadScript(dir.resolve("scripts").resolve(
                     "g018-advancement-stats.js"));

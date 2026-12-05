@@ -181,13 +181,13 @@ class PermissionApiTest {
 
         assertEquals(1, surfaced.size(), "the ungranted request surfaces once");
         var request = surfaced.get(0);
-        assertEquals("perm_script", request.scriptName());
+        assertEquals("a.perm_script", request.packageId());
         assertEquals(List.of("fs", "net"), request.capabilities(),
                 "the requested list rides on the request");
         assertEquals(List.of("fs", "net"), request.declared());
         assertFalse(future.isDone(), "the future waits for the player");
 
-        assertEquals("perm_script", rig.requests().respond(request.id(),
+        assertEquals("a.perm_script", rig.requests().respond(request.id(),
                 PermissionRequests.Decision.GRANT));
         assertTrue(future.join(), "an allow resolves true");
         assertTrue(view.allows("fs"), "the running view flipped immediately");
@@ -208,7 +208,7 @@ class PermissionApiTest {
         LoadTracker.end();
 
         String id = surfaced.get(0).id();
-        assertEquals("perm_script", rig.requests().respond(id, PermissionRequests.Decision.DENY));
+        assertEquals("a.perm_script", rig.requests().respond(id, PermissionRequests.Decision.DENY));
         assertFalse(future.join(), "a deny resolves false");
         assertFalse(view.allows("fs"), "a deny grants nothing");
         assertFalse(rig.trust().isTrusted("hash-deny"), "a deny persists nothing");
@@ -227,7 +227,7 @@ class PermissionApiTest {
         var future = rig.api().requestPermission("fs");
         LoadTracker.end();
 
-        rig.requests().cancelFor("perm_script");
+        rig.requests().cancelFor("a.perm_script");
         assertFalse(future.join(), "unload settles the script's future as denied");
         assertTrue(rig.requests().pending().isEmpty(), "the queue is clear");
         assertNull(rig.requests().respond(surfaced.get(0).id(),
@@ -254,7 +254,7 @@ class PermissionApiTest {
 
         // An allow grants script-wide: the queued sibling settles with the
         // same decision instead of surfacing its own prompt.
-        assertEquals("perm_script", rig.requests().respond(surfaced.get(0).id(),
+        assertEquals("a.perm_script", rig.requests().respond(surfaced.get(0).id(),
                 PermissionRequests.Decision.GRANT));
         assertTrue(first.join());
         assertTrue(second.join(), "the queued sibling settled by the same grant");
