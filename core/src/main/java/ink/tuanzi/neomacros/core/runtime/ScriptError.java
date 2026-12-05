@@ -17,6 +17,15 @@ public class ScriptError extends RuntimeException {
     /** A lifecycle hook failed or did not settle in time. */
     public static final String HOOK_FAILED = "hook_failed";
 
+    /** A declared dependency is not installed (or is not a current package). */
+    public static final String DEPENDENCY_MISSING = "dependency_missing";
+
+    /** A declared dependency is installed but its version does not satisfy the declared range. */
+    public static final String DEPENDENCY_VERSION = "dependency_version";
+
+    /** The dependency closure is deeper than the host resolves. */
+    public static final String DEPENDENCY_DEPTH = "dependency_depth";
+
     private final String sourceName;
     private final Integer line;
     private final Integer column;

@@ -532,17 +532,19 @@ public final class NeoMacrosFabric implements ClientModInitializer {
                     return new ink.tuanzi.neomacros.core.api.bindgen.PermissionViewResolver.ResolvedPermissions(
                             PermissionView.ALLOW_ALL, null);
                 }
-                java.nio.file.Path source = modules.entries().stream()
-                        .filter(entry -> entry.id().equals(packageId))
-                        .map(ScriptEntry::entryFile)
-                        .findFirst()
-                        .orElse(null);
-                if (source == null || !Files.isRegularFile(source)) {
+                Optional<ScriptEntry> entry = modules.entries().stream()
+                        .filter(e -> e.id().equals(packageId))
+                        .findFirst();
+                if (entry.isEmpty() || !Files.isRegularFile(entry.get().entryFile())) {
                     return new ink.tuanzi.neomacros.core.api.bindgen.PermissionViewResolver.ResolvedPermissions(
                             PermissionView.DENY_ALL, null);
                 }
                 try {
-                    String hash = TrustManager.hashOf(Files.readString(source));
+                    // The trust hash covers the dependency closure: any file
+                    // of a declared dependency changing re-asks the player.
+                    // A package without dependencies hashes its entry only,
+                    // exactly as before.
+                    String hash = trustHash(entry.get());
                     return new ink.tuanzi.neomacros.core.api.bindgen.PermissionViewResolver.ResolvedPermissions(
                             trustManager.viewFor(packageId, hash, declared), hash);
                 } catch (IOException e) {
@@ -550,6 +552,57 @@ public final class NeoMacrosFabric implements ClientModInitializer {
                     return new ink.tuanzi.neomacros.core.api.bindgen.PermissionViewResolver.ResolvedPermissions(
                             PermissionView.DENY_ALL, null);
                 }
+            }
+
+            /**
+             * The content hash the trust table keys on: the entry source,
+             * then every file of every declared dependency (sorted paths) —
+             * or just the entry source when nothing is declared.
+             */
+            private String trustHash(ScriptEntry entry) throws IOException {
+                StringBuilder material = new StringBuilder();
+                material.append(hashFile(entry.entryFile()));
+                Map<String, ScriptEntry> closure;
+                try {
+                    closure = ink.tuanzi.neomacros.core.module.DependencyResolver.closure(entry,
+                            id -> modules.entries().stream()
+                                    .filter(e -> e.id().equals(id)).findFirst());
+                } catch (RuntimeException e) {
+                    // An unresolvable closure fails the load later with its
+                    // structured error; trust here covers what is declared.
+                    closure = java.util.Map.of();
+                }
+                for (ScriptEntry dependency : closure.values()) {
+                    material.append('|').append(dependency.id()).append('|')
+                            .append(dependency.manifest().version());
+                    try (Stream<Path> files = Files.walk(dependency.folder())) {
+                        List<Path> sorted = files.filter(Files::isRegularFile).sorted().toList();
+                        for (Path file : sorted) {
+                            material.append('|')
+                                    .append(dependency.folder().relativize(file).toString()
+                                            .replace('\\', '/'))
+                                    .append('|').append(hashFile(file));
+                        }
+                    }
+                }
+                return TrustManager.hashOf(material.toString());
+            }
+
+            /** The SHA-256 hex of one file's bytes. */
+            private String hashFile(Path file) throws IOException {
+                java.security.MessageDigest digest;
+                try {
+                    digest = java.security.MessageDigest.getInstance("SHA-256");
+                } catch (java.security.NoSuchAlgorithmException e) {
+                    throw new IOException("sha-256 unavailable", e);
+                }
+                byte[] bytes = Files.readAllBytes(file);
+                StringBuilder out = new StringBuilder();
+                for (byte b : digest.digest(bytes)) {
+                    out.append(Character.forDigit((b >> 4) & 0xF, 16))
+                            .append(Character.forDigit(b & 0xF, 16));
+                }
+                return out.toString();
             }
         };
 

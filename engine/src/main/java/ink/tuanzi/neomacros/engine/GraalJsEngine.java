@@ -306,6 +306,61 @@ public final class GraalJsEngine implements ScriptEngine {
                         }
                     }
                 };
+                // Registration gate shims: the surfaces that register
+                // behavior get a plain-JS wrapper that captures its guest
+                // call site (the host reads it to tell dependency imports
+                // from own code). Namespaces are read-only proxies, so the
+                // shimmed ones swap to a view: shimmed members are snapshotted
+                // behind the wrapper, everything else delegates live (bean
+                // getters keep reading on every access).
+                const gateTargets = {
+                    events: ['on', 'once', 'onSync', 'waitFor'],
+                    input: ['bindKey'],
+                    thread: ['after', 'afterTick', 'every', 'everyTick'],
+                    command: ['register']
+                };
+                const makeShim = function (original, name) {
+                    const shim = function (...args) {
+                        const previous = globalThis.__neoCallSite;
+                        try {
+                            globalThis.__neoCallSite = new Error().stack;
+                            return original.apply(this, args);
+                        } finally {
+                            if (previous === undefined) {
+                                delete globalThis.__neoCallSite;
+                            } else {
+                                globalThis.__neoCallSite = previous;
+                            }
+                        }
+                    };
+                    Object.defineProperty(shim, 'name', { value: name });
+                    return shim;
+                };
+                for (const spaceName of Object.keys(gateTargets)) {
+                    const space = tree[spaceName];
+                    if (!space) {
+                        continue;
+                    }
+                    const names = gateTargets[spaceName];
+                    const view = {};
+                    for (const name of names) {
+                        const value = space[name];
+                        if (value !== undefined && value !== null) {
+                            view[name] = typeof value === 'function'
+                                ? makeShim(value, name) : value;
+                        }
+                    }
+                    for (const member of Object.keys(space)) {
+                        if (!(member in view)) {
+                            Object.defineProperty(view, member, {
+                                get() { return space[member]; },
+                                enumerable: true,
+                                configurable: true
+                            });
+                        }
+                    }
+                    tree[spaceName] = view;
+                }
                 deepFreeze(tree);
                 Object.defineProperty(globalThis, 'neo', {
                     value: tree,
@@ -516,10 +571,17 @@ public final class GraalJsEngine implements ScriptEngine {
 
     @Override
     public EngineSession openSession(ScriptContext context, Path moduleRoot) throws ScriptError {
+        return openSession(context, moduleRoot, java.util.Map.of());
+    }
+
+    @Override
+    public EngineSession openSession(ScriptContext context, Path moduleRoot,
+                                     java.util.Map<String, ink.tuanzi.neomacros.core.runtime.ModulePackage> packages)
+            throws ScriptError {
         if (closed) {
             throw new ScriptError("engine is closed");
         }
-        GraalJsSession session = new GraalJsSession(context, moduleRoot);
+        GraalJsSession session = new GraalJsSession(context, moduleRoot, packages);
         session.onLoop(() -> {
             try {
                 session.context.eval(Source.newBuilder("js", GLUE, "neomacros-engine-glue")
@@ -581,9 +643,14 @@ public final class GraalJsEngine implements ScriptEngine {
     /** One session: a polyglot context bound to one script context's loop thread. */
     final class GraalJsSession implements EngineSession {
 
+        private static final String GLUE_SOURCE = "neomacros-engine-glue";
+        private static final java.util.regex.Pattern CALL_SITE_FRAME =
+                java.util.regex.Pattern.compile("^(.*):(\\d+):(\\d+)$");
+
         private final ScriptContext owner;
         private final Context context;
         private final Path moduleRoot;
+        private final Map<String, ink.tuanzi.neomacros.core.runtime.ModulePackage> packages;
         private final ConsoleRateLimiter rateLimiter = new ConsoleRateLimiter();
         private Value glue;
         private Value lastNamespace;
@@ -593,12 +660,18 @@ public final class GraalJsEngine implements ScriptEngine {
                 new ConcurrentHashMap<>();
 
         private GraalJsSession(ScriptContext owner, Path moduleRoot) {
+            this(owner, moduleRoot, java.util.Map.of());
+        }
+
+        private GraalJsSession(ScriptContext owner, Path moduleRoot,
+                               Map<String, ink.tuanzi.neomacros.core.runtime.ModulePackage> packages) {
             this.owner = owner;
             this.moduleRoot = moduleRoot;
+            this.packages = Map.copyOf(packages);
             this.context = Context.newBuilder("js")
                     .allowHostAccess(HostAccess.NONE)
                     .allowIO(IOAccess.newBuilder()
-                            .fileSystem(new ScriptSandboxFileSystem(moduleRoot))
+                            .fileSystem(new ScriptSandboxFileSystem(moduleRoot, packages))
                             .build())
                     .build();
         }
@@ -611,6 +684,33 @@ public final class GraalJsEngine implements ScriptEngine {
                 glue.getMember("__neoInstall").execute(tree);
                 return null;
             });
+        }
+
+        @Override
+        public String lastGuestCallSite() {
+            if (glue == null) {
+                return null;
+            }
+            Value captured = glue.getMember("__neoCallSite");
+            if (captured == null || !captured.isString()) {
+                return null;
+            }
+            // The first non-glue frame of the captured stack: file:line:col.
+            for (String raw : captured.asString().split("\n")) {
+                String line = raw.trim();
+                if (!line.startsWith("at ") || line.contains(GLUE_SOURCE)) {
+                    continue;
+                }
+                String body = line.substring(3).trim();
+                int paren = body.lastIndexOf('(');
+                if (paren >= 0 && body.endsWith(")")) {
+                    body = body.substring(paren + 1, body.length() - 1);
+                }
+                var frame = CALL_SITE_FRAME.matcher(body);
+                return frame.matches() ? frame.group(1) + ":" + frame.group(2)
+                        + ":" + frame.group(3) : null;
+            }
+            return null;
         }
 
         @Override

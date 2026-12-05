@@ -122,6 +122,9 @@ public final class InputApi {
         // Every argument is validated before the name is claimed, so a
         // rejected bind leaves nothing behind.
         KeybindOptions opts = KeybindOptions.of(options);
+        if (owner.suppressRegistration("neo.input.bindKey")) {
+            return new Subscription(() -> { });
+        }
         if (!owner.claimKeybinding(name)) {
             throw new IllegalArgumentException("bindKey: '" + name + "' is already bound by this"
                     + " package (cancel the first binding before binding the name again)");

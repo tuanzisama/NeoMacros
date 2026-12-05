@@ -52,6 +52,12 @@ public final class LoadedModule implements AutoCloseable {
     private final Set<String> commands = ConcurrentHashMap.newKeySet();
     private volatile Duration unloadTimeout = DEFAULT_UNLOAD_TIMEOUT;
     private volatile Consumer<Throwable> unloadErrorSink = error -> { };
+    private volatile Consumer<String> warnSink = message -> { };
+    // The registration gate: from import(main) until the entry settles,
+    // registrations written in a dependency package's source are ignored
+    // (import must not activate — the design's §5.4 host backstop).
+    private volatile Set<Path> dependencyFolders = Set.of();
+    private volatile boolean entryOpen;
 
     LoadedModule(ScriptEntry entry, Path source, ScriptContext context) {
         this.entry = entry;
@@ -143,6 +149,75 @@ public final class LoadedModule implements AutoCloseable {
     /** Where an {@code onUnload} failure is reported (it never blocks the unload). */
     void unloadErrorSink(Consumer<Throwable> sink) {
         this.unloadErrorSink = sink;
+    }
+
+    /** Where registration-gate warnings go (the module manager's warn channel). */
+    void warnSink(Consumer<String> sink) {
+        this.warnSink = sink;
+    }
+
+    /**
+     * Opens the registration gate over the given dependency folders (the
+     * session's import mapping): until {@link #closeEntryGate}, a
+     * registration whose source sits inside one of them is ignored.
+     */
+    void openEntryGate(java.util.Collection<ink.tuanzi.neomacros.core.runtime.ModulePackage> packages) {
+        java.util.LinkedHashSet<Path> folders = new java.util.LinkedHashSet<>();
+        for (ink.tuanzi.neomacros.core.runtime.ModulePackage pkg : packages) {
+            folders.add(pkg.folder().toAbsolutePath().normalize());
+        }
+        this.dependencyFolders = Set.copyOf(folders);
+        this.entryOpen = true;
+    }
+
+    /** Closes the registration gate: the entry has settled. */
+    void closeEntryGate() {
+        this.entryOpen = false;
+        this.dependencyFolders = Set.of();
+    }
+
+    /**
+     * Whether one registration (@code kind} names the surface for the
+     * warning) written by the calling guest code must be ignored: the gate
+     * is open, the engine captured a call site, and the file of that call
+     * sits inside a dependency package. Ignoring means the caller returns a
+     * cancelled handle; the warning carries file and line.
+     */
+    public boolean suppressRegistration(String kind) {
+        if (!entryOpen) {
+            return false;
+        }
+        String site = session() != null ? session().lastGuestCallSite() : null;
+        if (site == null) {
+            return false;
+        }
+        java.util.regex.Matcher frame =
+                java.util.regex.Pattern.compile("^(.*):(\\d+):(\\d+)$").matcher(site);
+        Path file;
+        String at;
+        if (frame.matches()) {
+            try {
+                file = frame.group(1).startsWith("file:")
+                        ? java.nio.file.Paths.get(java.net.URI.create(frame.group(1)))
+                        : java.nio.file.Paths.get(frame.group(1));
+                file = file.toAbsolutePath().normalize();
+                at = file.getFileName() + ":" + frame.group(2);
+            } catch (RuntimeException e) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        for (Path folder : dependencyFolders) {
+            if (file.startsWith(folder)) {
+                warnSink.accept("registration ignored: " + kind + " at " + at
+                        + " belongs to dependency package '" + folder.getFileName()
+                        + "'; a package's imports stay dormant — activate in your own"
+                        + " code or onLoad (" + entry.id() + ")");
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

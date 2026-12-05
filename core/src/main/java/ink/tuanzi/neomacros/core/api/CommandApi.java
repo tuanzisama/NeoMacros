@@ -129,6 +129,11 @@ public final class CommandApi {
     @ApiPermission("command")
     @ApiType("string")
     public Object register(@ApiType("CommandSpec") Map<String, Object> spec) {
+        ink.tuanzi.neomacros.core.module.LoadedModule owner =
+                ink.tuanzi.neomacros.core.api.bindgen.LoadTracker.current();
+        if (owner != null && owner.suppressRegistration("neo.command.register")) {
+            return null;
+        }
         Map<String, Object> prepared = new LinkedHashMap<>(spec);
         Map<String, CommandArg> slots = CommandArg.slotsFrom(spec.get("args"));
         if (spec.get("handler") instanceof Consumer<?> consumer) {
@@ -142,8 +147,6 @@ public final class CommandApi {
         }
         Object registered = registry.register(prepared);
         // Attributed to the loading package, for the runtime registry's list.
-        ink.tuanzi.neomacros.core.module.LoadedModule owner =
-                ink.tuanzi.neomacros.core.api.bindgen.LoadTracker.current();
         if (owner != null && registered instanceof String name) {
             owner.trackCommand(name);
         }

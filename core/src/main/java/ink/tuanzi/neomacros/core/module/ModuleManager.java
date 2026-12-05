@@ -384,8 +384,7 @@ public final class ModuleManager implements AutoCloseable {
         return load(entry, "manual");
     }
 
-    /** Loads one discovered entry, attributing the activation to {@code startedBy}. */
-    private LoadedModule load(ScriptEntry entry, String startedBy) throws ScriptError {
+    /** Loads one discovered entry, attributing the activation to {@code startedBy}. */    private LoadedModule load(ScriptEntry entry, String startedBy) throws ScriptError {
         // The package id is the runtime key everywhere, the context label
         // included: two authors may share a bare name, so every per-package
         // surface (console, network, memory, tasks) names the id.
@@ -398,22 +397,34 @@ public final class ModuleManager implements AutoCloseable {
         LoadedModule module = new LoadedModule(entry, entry.entryFile(), context);
         module.unloadTimeout(unloadTimeout);
         module.unloadErrorSink(error -> warn.accept(error.getMessage()));
+        module.warnSink(warn);
         // Attribution lives on the context loop thread for the module's whole
         // lifetime: event callbacks and async continuations run there long after
         // loading, and they all resolve their context through this marker. The
         // thread dies with the context, so the ThreadLocal clears itself.
         runOnLoop(context, () -> LoadTracker.begin(module));
         try {
+            // The declared dependency closure becomes the session's import
+            // mapping; a gap is a structured load failure (installing is the
+            // marketplace's job).
+            Map<String, ink.tuanzi.neomacros.core.runtime.ModulePackage> packages =
+                    resolvePackages(entry);
             ScriptEngine.EngineSession session = runtime.engine()
-                    .openSession(context, entry.folder());
+                    .openSession(context, entry.folder(), packages);
             module.sessionInstalled(session);
             PermissionViewResolver.ResolvedPermissions resolved =
                     viewResolver.resolve(id, entry.manifest().permissions());
             module.permissions(resolved);
             session.installBindings(bindings.neoTree(resolved.view()));
             // The entry's top-level code runs here and its top-level awaits
-            // settle before the import returns.
-            session.importModule(id, entry.entryFile());
+            // settle before the import returns. Until it does, registrations
+            // written in dependency sources are ignored (import is dormant).
+            module.openEntryGate(packages.values());
+            try {
+                session.importModule(id, entry.entryFile());
+            } finally {
+                module.closeEntryGate();
+            }
             rejectReservedExports(module, session);
             EnumSet<LifecycleHook> hooks = readHooks(module, session);
             // The hooks become the module's only once its load succeeded: a
@@ -440,12 +451,34 @@ public final class ModuleManager implements AutoCloseable {
     }
 
     /**
+     * The session's import mapping for one entry: its declared dependency
+     * closure (local packages from the last discovery) as engine packages.
+     * A missing, unmigrated, or out-of-range dependency is a structured
+     * load failure.
+     */
+    private Map<String, ink.tuanzi.neomacros.core.runtime.ModulePackage> resolvePackages(
+            ScriptEntry entry) {
+        if (entry.manifest().dependencies().isEmpty()) {
+            return Map.of();
+        }
+        Map<String, ScriptEntry> closure = DependencyResolver.closure(entry,
+                id -> discover().stream().filter(e -> e.id().equals(id)).findFirst());
+        Map<String, ink.tuanzi.neomacros.core.runtime.ModulePackage> packages =
+                new LinkedHashMap<>();
+        for (ScriptEntry dependency : closure.values()) {
+            packages.put(dependency.id(), new ink.tuanzi.neomacros.core.runtime.ModulePackage(
+                    dependency.id(), dependency.folder(),
+                    dependency.manifest().exportsOrEmpty(), dependency.manifest().main()));
+        }
+        return packages;
+    }
+
+    /**
      * An entry that exports {@code startup} or {@code dispose} was written
      * for the old model. It is rejected whatever the type of that export —
      * the two names are simply reserved.
      */
-    private void rejectReservedExports(LoadedModule module, ScriptEngine.EngineSession session)
-            throws ScriptError {
+    private void rejectReservedExports(LoadedModule module, ScriptEngine.EngineSession session)            throws ScriptError {
         for (String reserved : RESERVED_EXPORTS) {
             if (session.hasExport(reserved)) {
                 loadCompat.put(module.id(), PackageCompat.LEGACY_STARTUP);

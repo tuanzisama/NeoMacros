@@ -103,6 +103,9 @@ public final class ThreadApi {
     @ApiMC("*")
     @ApiLoader("*")
     public TimerHandle after(double millis, Runnable task) {
+        if (gateBlocks("neo.thread.after")) {
+            return ink.tuanzi.neomacros.core.runtime.TimerHandle.cancelled();
+        }
         return primitives().after((long) millis, task);
     }
 
@@ -116,6 +119,9 @@ public final class ThreadApi {
     @ApiMC("*")
     @ApiLoader("*")
     public TimerHandle afterTick(int count, Runnable task) {
+        if (gateBlocks("neo.thread.afterTick")) {
+            return ink.tuanzi.neomacros.core.runtime.TimerHandle.cancelled();
+        }
         return primitives().afterTicks(count, task);
     }
 
@@ -129,6 +135,9 @@ public final class ThreadApi {
     @ApiMC("*")
     @ApiLoader("*")
     public TimerHandle every(double millis, Runnable task) {
+        if (gateBlocks("neo.thread.every")) {
+            return ink.tuanzi.neomacros.core.runtime.TimerHandle.cancelled();
+        }
         return primitives().every((long) millis, task);
     }
 
@@ -142,7 +151,16 @@ public final class ThreadApi {
     @ApiMC("*")
     @ApiLoader("*")
     public TimerHandle everyTick(int count, Runnable task) {
+        if (gateBlocks("neo.thread.everyTick")) {
+            return ink.tuanzi.neomacros.core.runtime.TimerHandle.cancelled();
+        }
         return primitives().everyTicks(count, task);
+    }
+
+    /** The registration gate: true when the call comes from dependency source code. */
+    private static boolean gateBlocks(String kind) {
+        LoadedModule owner = LoadTracker.current();
+        return owner != null && owner.suppressRegistration(kind);
     }
 
     private ink.tuanzi.neomacros.core.runtime.AsyncPrimitives primitives() {

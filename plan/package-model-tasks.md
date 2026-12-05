@@ -36,7 +36,7 @@ Phase 0 留给本阶段的事项：Q1 已由用户在 2026-12-05 裁定（「按
 
 | ID | 任务 | 状态 | 提交 | 依赖 |
 | --- | --- | --- | --- | --- |
-| X-1 | 删除三分类运行时（§10.3 前三行与任务计数）；main 源码里 `ScriptCategory` 零引用 | 已完成 | | K-1。`ScriptCategory`/`MacroConfig`/`ModuleManager.trigger`/`subscribeManifestEvents`/`countTrigger` 全删；main 源码 `git grep` 零引用 |
+| X-1 | 删除三分类运行时（§10.3 前三行与任务计数）；main 源码里 `ScriptCategory` 零引用 | 已完成 | `a2ec0cc` | K-1。`ScriptCategory`/`MacroConfig`/`ModuleManager.trigger`/`subscribeManifestEvents`/`countTrigger` 全删；main 源码 `git grep` 零引用 |
 | X-2 | 删除「改类型」与分类注入（§10.3 中间三行）；新格式路径去 YAML 与旧文件名 | 已完成 | | X-1。`moveMacro`/`/macros/move`/`MoveMacroRequest`/`MacroCategory`/`rewriteManifestFor`/`scaffoldConfig` 删除；extractor 不收 `expectedCategory`；`InstalledScriptStore` 去 category；`MANIFEST_FILE = neomacro.json` |
 | R-1 | 清单：严格 JSON 解析（行列号、注释、尾随逗号、重复键各有报错）；新字段；旧格式识别含 `.yml` 标志；`LegacyManifestParser` | 已完成 | | X-2。`StrictJson`、`ManifestJson`（写出键排序，见报告「修掉的实现 bug」）、`core/module/legacy/LegacyManifestParser`；用例 ManifestParser/StrictJson/ManifestJson/LegacyManifestParser/ModuleManager 五套 |
 | R-2 | 加载协议：钩子查找与类型校验；保留名 `startup` / `dispose`；`onInstall` / `onUpdate` 闸门；`onLoad` 通知；引擎「调用导出函数并等待其 Promise」与 `hasExport` | 已完成 | | X-1。`ModuleManager.load` / `LifecycleHook` / `GraalJsEngine.invokeExportAwait`·`hasExport`·`exportKind`；闸门失败不记版本、hooks 只在闸门通过后挂 |
@@ -52,7 +52,7 @@ Phase 0 留给本阶段的事项：Q1 已由用户在 2026-12-05 裁定（「按
 | R-13 | 版本表与 `onInstall` / `onUpdate`（`core` 段 `packageVersions`） | 已完成 | | R-2。`ConfigVersionTable`；首次/升级/降级/失败重试/重载不触发有用例；`deleteMacro` 清记录；迁移写旧版本 |
 | X-3 | `LegacyMigrator`：产出 `neomacro.json`、重导出行与登记语句、版本表写入、备份、两个端点、`/neomacros migrate` | 已完成 | | R-1、R-2、R-5、R-13。纯函数 JUnit 32 用例（含 quick_kit/coord_hud 逐字断言、四种无法迁移）；`migrationPlan`/`applyMigration`（备份在 `migration-backup/<package_id>/<时间戳>/`）；三类旧宏迁移后真引擎可用（e2e） |
 | X-4 | 测试夹具重写（清单改为 JSON；e2e 44 / engine 6 / core 9 / product 6 个文件） | 已完成 | | 与 X-1、R-2 同提交。core/engine/e2e/product 六套全部重写；最终 1739 / 0 / 6 |
-| F-5 | 迁移指南专页与生命周期钩子页（Docs 仓；随 X-3、R-2 一起写） | 已完成 | | X-3、R-2。Docs 仓单独提交：`1.guide/13.lifecycle-hooks.md` + `4.migration/2.migrating-to-packages.md`（en/zh）+ 两语言 overview 加行 |
+| F-5 | 迁移指南专页与生命周期钩子页（Docs 仓；随 X-3、R-2 一起写） | 已完成 | Docs `93b6f1d` | X-3、R-2。Docs 仓单独提交：`1.guide/13.lifecycle-hooks.md` + `4.migration/2.migrating-to-packages.md`（en/zh）+ 两语言 overview 加行 |
 
 **检查点：Phase 1 结束后停下汇报，等用户确认再进 Phase 2。**
 

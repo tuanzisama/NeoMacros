@@ -34,6 +34,18 @@ public interface ScriptEngine extends AutoCloseable {
      */
     EngineSession openSession(ScriptContext context, Path moduleRoot) throws ScriptError;
 
+    /**
+     * Opens an execution session that can also import the given dependency
+     * packages: bare specifiers ({@code <id>}, {@code <id>/<sub>}) resolve
+     * onto these folders behind the same sandbox, everything else stays
+     * confined to {@code moduleRoot}. The default ignores the packages —
+     * stub engines need no change; the real engine maps them.
+     */
+    default EngineSession openSession(ScriptContext context, Path moduleRoot,
+                                      Map<String, ModulePackage> packages) throws ScriptError {
+        return openSession(context, moduleRoot);
+    }
+
     /** Drops the module cache; the next import re-executes every module (reload semantics). */
     void clearModuleCache();
 
@@ -90,6 +102,17 @@ public interface ScriptEngine extends AutoCloseable {
         default java.util.concurrent.CompletableFuture<Boolean> invokeExportAwait(
                 String exportName, Object... args) {
             return java.util.concurrent.CompletableFuture.completedFuture(false);
+        }
+
+        /**
+         * The guest file:line:column of the most recent call into the host
+         * that crossed a registration shim ({@code neo.events.on} and
+         * friends), or null when none was captured. The registration gate
+         * uses it to tell which file a registration was written in. Engines
+         * without call-site capture return null.
+         */
+        default String lastGuestCallSite() {
+            return null;
         }
 
         /**

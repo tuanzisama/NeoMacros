@@ -51,6 +51,16 @@ public final class Subscription {
         this.removalHook = removalHook;
     }
 
+    /**
+     * A never-active subscription: the registration-gate's cancelled
+     * handle. {@code unsubscribe} does nothing; {@code isActive} is false.
+     */
+    public static Subscription cancelled() {
+        return new Subscription(0, "", false, false,
+                ink.tuanzi.neomacros.core.event.EventPriority.NORMAL, false,
+                Runnable::run, value -> { }, null, () -> { });
+    }
+
     /** Unsubscribes; idempotent.
      * @zh 退订；重复调用无副作用。 */
     @ApiSince("0.1.0")

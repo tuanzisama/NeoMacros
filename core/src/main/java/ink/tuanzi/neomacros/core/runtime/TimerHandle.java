@@ -30,6 +30,11 @@ public final class TimerHandle {
         this.cancellation = cancellation;
     }
 
+    /** A never-scheduled handle: the registration-gate's cancelled timer. */
+    public static TimerHandle cancelled() {
+        return new TimerHandle(null, () -> { });
+    }
+
     /** Cancels the timer; later fires never run.
      * @zh 取消定时器；之后的触发不再执行。 */
     @ApiSince("0.2.0")

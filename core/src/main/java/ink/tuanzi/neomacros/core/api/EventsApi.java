@@ -40,6 +40,10 @@ public final class EventsApi {
     @ApiLoader("*")
     public ink.tuanzi.neomacros.core.event.Subscription on(String name, Consumer<Object> handler) {
         LoadedModule owner = LoadTracker.current();
+        // The registration gate: imports from dependency packages stay dormant.
+        if (owner != null && owner.suppressRegistration("neo.events.on")) {
+            return ink.tuanzi.neomacros.core.event.Subscription.cancelled();
+        }
         var subscription = owner != null
                 ? ScriptApiEnvironment.bus().on(name, owner.context().loop(), handler)
                 : ScriptApiEnvironment.bus().on(name, handler);
@@ -61,6 +65,9 @@ public final class EventsApi {
     @ApiLoader("*")
     public ink.tuanzi.neomacros.core.event.Subscription once(String name, Consumer<Object> handler) {
         LoadedModule owner = LoadTracker.current();
+        if (owner != null && owner.suppressRegistration("neo.events.once")) {
+            return ink.tuanzi.neomacros.core.event.Subscription.cancelled();
+        }
         var subscription = owner != null
                 ? ScriptApiEnvironment.bus().once(name, handler)
                 : ScriptApiEnvironment.bus().once(name, handler);
@@ -154,6 +161,10 @@ public final class EventsApi {
     @ApiLoader("*")
     public void onSync(String name, java.util.function.Function<Object, Object> handler,
                        @ApiType("SyncOptions") Object options) {
+        LoadedModule owner = LoadTracker.current();
+        if (owner != null && owner.suppressRegistration("neo.events.onSync")) {
+            return;
+        }
         var priority = ink.tuanzi.neomacros.core.event.EventPriority.NORMAL;
         boolean ignoreCancelled = false;
         if (options instanceof java.util.Map<?, ?> map) {
@@ -172,7 +183,6 @@ public final class EventsApi {
         }
         var subscription = ScriptApiEnvironment.bus().onSync(name, priority, ignoreCancelled,
                 (payload, cancel) -> handler.apply(payload));
-        LoadedModule owner = LoadTracker.current();
         if (owner != null) {
             owner.trackSync(subscription);
         }
@@ -206,6 +216,12 @@ public final class EventsApi {
     @ApiLoader("*")
     @ApiType("Promise<BaseEvent>")
     public CompletableFuture<Object> waitFor(String name) {
+        LoadedModule owner = LoadTracker.current();
+        if (owner != null && owner.suppressRegistration("neo.events.waitFor")) {
+            // A waiting registration that never happened: the promise stays
+            // pending (no resources behind it; the importer cannot be woken).
+            return new CompletableFuture<>();
+        }
         return ScriptApiEnvironment.bus().waitFor(name);
     }
 
