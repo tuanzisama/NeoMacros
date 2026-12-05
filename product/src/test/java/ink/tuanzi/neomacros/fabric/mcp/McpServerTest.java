@@ -318,6 +318,11 @@ class McpServerTest {
             throw new UnsupportedOperationException();
         }
 
+            @Override
+            public ink.tuanzi.neomacros.fabric.web.v1.RuntimeServicesResponse runtimeServices() {
+                return new ink.tuanzi.neomacros.fabric.web.v1.RuntimeServicesResponse(java.util.List.of());
+            }
+
         @Override
         public ink.tuanzi.neomacros.fabric.web.v1.MigrationPlan migrationPlan(String id) {
             throw new UnsupportedOperationException();

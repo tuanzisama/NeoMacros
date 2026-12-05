@@ -94,6 +94,7 @@ public final class ModuleManager implements AutoCloseable {
     private volatile ink.tuanzi.neomacros.core.task.TaskRegistry taskRegistry;
     private volatile ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator.MigrationListener migrationListener;
     private volatile VersionTable versionTable;
+    private volatile ink.tuanzi.neomacros.core.runtime.ServiceRegistry serviceRegistry;
     /** Consulted with the package id of a candidate entry. */
     private Predicate<String> autoloadFilter = id -> true;
     private volatile Duration gateTimeout = DEFAULT_GATE_TIMEOUT;
@@ -166,6 +167,13 @@ public final class ModuleManager implements AutoCloseable {
      */
     public ModuleManager withVersionTable(VersionTable table) {
         this.versionTable = table;
+        return this;
+    }
+
+    /** Installs the service registry receiving every loaded {@code service} exporter. */
+    public ModuleManager withServiceRegistry(ink.tuanzi.neomacros.core.runtime.ServiceRegistry registry) {
+        this.serviceRegistry = registry;
+        registry.loadedLookup(id -> loaded.containsKey(id));
         return this;
     }
 
@@ -436,8 +444,13 @@ public final class ModuleManager implements AutoCloseable {
             if (taskRegistry != null) {
                 module.taskId(taskRegistry.start(id, startedBy).taskId());
             }
-            // A notification the host never waits for.
-            notifyHook(module, LifecycleHook.ON_LOAD, null);
+            // A notification the host never waits for. The service registry
+            // holds its settlement as the readiness signal of inbound calls.
+            if (serviceRegistry != null) {
+                serviceRegistry.register(module, notifyHook(module, LifecycleHook.ON_LOAD, null));
+            } else {
+                notifyHook(module, LifecycleHook.ON_LOAD, null);
+            }
             for (Consumer<LoadedModule> listener : loadListeners) {
                 listener.accept(module);
             }
@@ -566,11 +579,12 @@ public final class ModuleManager implements AutoCloseable {
      * without waiting. A rejection is recorded as a runtime error of the
      * package; the package stays loaded.
      */
-    private void notifyHook(LoadedModule module, LifecycleHook hook, Object argument) {
+    private CompletableFuture<Boolean> notifyHook(LoadedModule module, LifecycleHook hook,
+                                                  Object argument) {
         if (module.isClosed() || !module.hasHook(hook)) {
-            return;
+            return CompletableFuture.completedFuture(Boolean.FALSE);
         }
-        module.session().invokeExportAwait(hook.export(), argument).whenComplete((found, error) -> {
+        return module.session().invokeExportAwait(hook.export(), argument).whenComplete((found, error) -> {
             // A module unloaded meanwhile takes its pending notification with it.
             if (error != null && !module.isClosed()) {
                 runtime.reportScriptError(new ScriptError("lifecycle hook '" + hook.export() + "' of '"
@@ -683,6 +697,9 @@ public final class ModuleManager implements AutoCloseable {
     public synchronized void unload(String id) {
         LoadedModule module = loaded.remove(id);
         if (module != null) {
+            if (serviceRegistry != null) {
+                serviceRegistry.unregister(id);
+            }
             for (Consumer<LoadedModule> listener : unloadListeners) {
                 listener.accept(module);
             }

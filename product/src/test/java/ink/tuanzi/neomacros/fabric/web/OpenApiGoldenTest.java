@@ -97,6 +97,11 @@ class OpenApiGoldenTest {
             }
 
             @Override
+            public ink.tuanzi.neomacros.fabric.web.v1.RuntimeServicesResponse runtimeServices() {
+                return new ink.tuanzi.neomacros.fabric.web.v1.RuntimeServicesResponse(List.of());
+            }
+
+            @Override
             public ink.tuanzi.neomacros.fabric.web.v1.MigrationPlan migrationPlan(String id) {
                 return null;
             }

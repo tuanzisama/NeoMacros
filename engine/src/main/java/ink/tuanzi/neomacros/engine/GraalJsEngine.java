@@ -89,6 +89,17 @@ public final class GraalJsEngine implements ScriptEngine {
             globalThis.__neoNewError = function (message) {
                 return new Error(message);
             };
+            globalThis.__neoServiceError = function (code, service, method, message,
+                                                      remoteMessage, remoteStack) {
+                const error = new Error(message || code);
+                error.code = code;
+                error.service = service;
+                error.method = method;
+                if (remoteMessage !== null && remoteMessage !== undefined) {
+                    error.remote = { message: remoteMessage, stack: remoteStack || '' };
+                }
+                return error;
+            };
             globalThis.__neoBytes = function (list) {
                 const out = new Uint8Array(list.length);
                 for (let i = 0; i < list.length; i++) {
@@ -360,6 +371,53 @@ public final class GraalJsEngine implements ScriptEngine {
                         }
                     }
                     tree[spaceName] = view;
+                }
+                // The services view: call gathers rest args into the host's
+                // array parameter; use turns the host descriptor into a
+                // facade whose methods are timeout-bound calls. The internal
+                // callWithTimeout member is not exposed to scripts.
+                const servicesSpace = tree['services'];
+                if (servicesSpace) {
+                    const hostCall = servicesSpace['call'];
+                    const hostCallWithTimeout = servicesSpace['callWithTimeout'];
+                    const hostUse = servicesSpace['use'];
+                    const asServiceError = function (failure) {
+                        throw failure;
+                    };
+                    const callShim = function (svc, method, ...rest) {
+                        try {
+                            return Promise.resolve(hostCall(svc, method, rest)).catch(asServiceError);
+                        } catch (failure) {
+                            return Promise.reject(failure);
+                        }
+                    };
+                    const useShim = function (svc, options) {
+                        const descriptor = hostUse(svc, options);
+                        if (descriptor && descriptor.__neoServiceFacade !== undefined) {
+                            const facade = {};
+                            const timeout = descriptor.__neoTimeout;
+                            for (const name of descriptor.methods) {
+                                facade[name] = function (...args) {
+                                    try {
+                                        return Promise.resolve(
+                                                hostCallWithTimeout(svc, name, args, timeout))
+                                            .catch(asServiceError);
+                                    } catch (failure) {
+                                        return Promise.reject(failure);
+                                    }
+                                };
+                            }
+                            return facade;
+                        }
+                        return descriptor;
+                    };
+                    tree['services'] = {
+                        call: callShim,
+                        use: useShim,
+                        has: servicesSpace['has'],
+                        list: servicesSpace['list'],
+                        caller: servicesSpace['caller']
+                    };
                 }
                 deepFreeze(tree);
                 Object.defineProperty(globalThis, 'neo', {
@@ -684,6 +742,114 @@ public final class GraalJsEngine implements ScriptEngine {
                 glue.getMember("__neoInstall").execute(tree);
                 return null;
             });
+        }
+
+        @Override
+        public java.util.List<Map<String, Object>> listExportMembers(String export) {
+            return onLoop(() -> {
+                Value namespace = lastNamespace;
+                if (namespace == null) {
+                    return java.util.List.of();
+                }
+                Value holder = namespace.getMember(export);
+                if (holder == null || !holder.hasMembers()) {
+                    return java.util.List.of();
+                }
+                java.util.List<Map<String, Object>> out = new java.util.ArrayList<>();
+                for (String name : holder.getMemberKeys()) {
+                    Value member = holder.getMember(name);
+                    Map<String, Object> descriptor = new java.util.LinkedHashMap<>();
+                    descriptor.put("name", name);
+                    descriptor.put("function", member.canExecute());
+                    out.add(descriptor);
+                }
+                return java.util.List.copyOf(out);
+            });
+        }
+
+        @Override
+        public java.util.concurrent.CompletableFuture<Object> callExportMember(
+                String export, String member, Object[] args) {
+            java.util.concurrent.CompletableFuture<Object> done =
+                    new java.util.concurrent.CompletableFuture<>();
+            TransferCodec codec = new TransferCodec(export, member);
+            owner.loop().execute(() -> {
+                try {
+                    Value namespace = lastNamespace;
+                    if (namespace == null) {
+                        done.completeExceptionally(new ink.tuanzi.neomacros.core.runtime.ServiceFailure(
+                                ink.tuanzi.neomacros.core.runtime.ServiceFailure.NOT_A_SERVICE, export, member,
+                                "the module has no exports to call into"));
+                        return;
+                    }
+                    Value holder = namespace.getMember(export);
+                    if (holder == null || holder.isNull() || !holder.hasMembers()) {
+                        done.completeExceptionally(new ink.tuanzi.neomacros.core.runtime.ServiceFailure(
+                                ink.tuanzi.neomacros.core.runtime.ServiceFailure.NOT_A_SERVICE, export, member,
+                                "the module exports no '" + export + "' object"));
+                        return;
+                    }
+                    Value function = holder.getMember(member);
+                    if (function == null || !function.canExecute()) {
+                        done.completeExceptionally(new ink.tuanzi.neomacros.core.runtime.ServiceFailure(
+                                ink.tuanzi.neomacros.core.runtime.ServiceFailure.UNKNOWN_METHOD, export, member,
+                                "the service has no method '" + member + "'"));
+                        return;
+                    }
+                    Object[] guestArgs = new Object[args == null ? 0 : args.length];
+                    for (int i = 0; i < guestArgs.length; i++) {
+                        guestArgs[i] = codec.neutralToGuest(args[i], 0);
+                    }
+                    Value result = function.execute(guestArgs);
+                    if (isPromiseLike(result)) {
+                        result.getMember("then").execute(
+                                executable(resolved -> {
+                                    done.complete(resolved.length > 0
+                                            ? settleNeutral(codec, resolved[0]) : null);
+                                    return null;
+                                }),
+                                executable(rejected -> {
+                                    done.completeExceptionally(remoteFailure(codec, export, member,
+                                            rejected.length > 0 ? rejected[0] : null));
+                                    return null;
+                                }));
+                        return;
+                    }
+                    done.complete(settleNeutral(codec, result));
+                } catch (RuntimeException e) {
+                    done.completeExceptionally(e);
+                }
+            });
+            return done;
+        }
+
+        /** Converts one settled guest result to neutral data under the contract. */
+        private Object settleNeutral(TransferCodec codec, Value value) {
+            Object neutral = codec.guestToNeutral(value, 0);
+            if (codec.sizeOf(neutral) > TransferCodec.MAX_BYTES) {
+                throw new ink.tuanzi.neomacros.core.runtime.ServiceFailure(ink.tuanzi.neomacros.core.runtime.ServiceFailure.NOT_TRANSFERABLE, codec.serviceTarget(),
+                        codec.methodTarget(),
+                        "the result exceeds the transfer cap of 256 KiB");
+            }
+            return neutral;
+        }
+
+        /** A guest rejection rendered as the contract's remote_error failure. */
+        private ink.tuanzi.neomacros.core.runtime.ServiceFailure remoteFailure(TransferCodec codec, String export, String member,
+                                             Value rejected) {
+            String message = rejected == null ? "the service method failed"
+                    : guestMessage(rejected);
+            String stack = "";
+            try {
+                if (rejected != null && rejected.hasMember("stack")
+                        && rejected.getMember("stack").isString()) {
+                    stack = rejected.getMember("stack").asString();
+                }
+            } catch (RuntimeException ignored) {
+                // a non-error rejection carries no stack
+            }
+            return new ink.tuanzi.neomacros.core.runtime.ServiceFailure(ink.tuanzi.neomacros.core.runtime.ServiceFailure.REMOTE_ERROR, export, member,
+                    "the service method '" + member + "' failed: " + message, message, stack);
         }
 
         @Override
@@ -2261,6 +2427,13 @@ public final class GraalJsEngine implements ScriptEngine {
                 future = (CompletableFuture<?>) function.invoke(convertArgs(function.parameterTypes(), unpacked));
             } catch (PolyglotException e) {
                 throw e;
+            } catch (ink.tuanzi.neomacros.core.runtime.ServiceFailure service) {
+                // Synchronous contract rejections (transfer checks): the same
+                // guest shape as the async failures below.
+                reject.execute(glue.getMember("__neoServiceError").execute(
+                        service.code(), service.service(), service.method(),
+                        service.getMessage(), service.remoteMessage(), service.remoteStack()));
+                return null;
             } catch (Throwable t) {
                 // Permission denials land here too: the gated member raises
                 // PermissionError before any future exists, so the guest sees
@@ -2269,7 +2442,16 @@ public final class GraalJsEngine implements ScriptEngine {
                 return null;
             }
             future.whenComplete((value, failure) -> owner.loop().execute(() -> {
-                if (failure != null) {
+                Throwable cause = failure;
+                while (cause instanceof java.util.concurrent.CompletionException
+                        && cause.getCause() != null) {
+                    cause = cause.getCause();
+                }
+                if (cause instanceof ink.tuanzi.neomacros.core.runtime.ServiceFailure service) {
+                    reject.execute(glue.getMember("__neoServiceError").execute(
+                            service.code(), service.service(), service.method(),
+                            service.getMessage(), service.remoteMessage(), service.remoteStack()));
+                } else if (failure != null) {
                     reject.execute(newGuestErrorHere(String.valueOf(failure)));
                 } else if (value == null) {
                     resolve.execute();

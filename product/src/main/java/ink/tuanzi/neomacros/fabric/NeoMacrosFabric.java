@@ -92,6 +92,8 @@ public final class NeoMacrosFabric implements ClientModInitializer {
     private static ink.tuanzi.neomacros.fabric.update.UpdateChecker updateChecker;
     /** Which packages the host may load on its own (shared with the panel backend). */
     private static ActivationTable activation;
+    /** The service channel's registry (shared with the panel backend). */
+    private static ink.tuanzi.neomacros.core.runtime.ServiceRegistry serviceRegistryInstance;
     /** Every key binding packages registered, remembered across sessions. */
     private static KeybindRegistryStore keybindRegistry;
 
@@ -500,6 +502,11 @@ public final class NeoMacrosFabric implements ClientModInitializer {
         var commandPort = new FabricCommandPort();
         var commandApi = new CommandApi(commandPort);
         registry.registerInstance(commandApi);
+        // The service channel: the registry fills as packages that export a
+        // service object load; neo.services routes calls through it.
+        var serviceRegistry = new ink.tuanzi.neomacros.core.runtime.ServiceRegistry();
+        registry.registerInstance(new ink.tuanzi.neomacros.core.api.ServicesApi(serviceRegistry));
+        serviceRegistryInstance = serviceRegistry;
 
         ScriptEngine engine = new GraalJsEngine();
         runtime = new ScriptRuntime(engine, adapter, catalog, bus, pool, options.maxSyncTime);
@@ -638,6 +645,7 @@ public final class NeoMacrosFabric implements ClientModInitializer {
         // all write it.
         activation = new ActivationTable(options, configManager::save);
         modules.withAutoloadFilter(activation::isActive);
+        modules.withServiceRegistry(serviceRegistryInstance);
         // The recorded version of each package drives its onInstall /
         // onUpdate gates.
         modules.withVersionTable(new ConfigVersionTable(options, configManager::save));
@@ -663,6 +671,7 @@ public final class NeoMacrosFabric implements ClientModInitializer {
                 runtimeVersion, mcVersion(), tasks,
                 keybindRegistry, name -> adapter.input().currentKey(name),
                 configDir.resolve("migration-backup"));
+        webRuntime.serviceRegistry(serviceRegistryInstance);
         modules.onLoadError(webRuntime::moduleLoadError);
         modules.onLoad(webRuntime::moduleLoaded);
         modules.onUnload(webRuntime::moduleUnloaded);

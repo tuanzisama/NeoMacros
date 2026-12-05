@@ -232,6 +232,13 @@ public final class ApiV1 {
         return game.call(() -> backend.runtimePackage(id));
     }
 
+    @NmGet("/api/v1/runtime/services")
+    @NmApi(tag = "runtime", summary = "The running services: loaded packages exporting a"
+            + " service object, with their methods and call counts")
+    public RuntimeServicesResponse runtimeServices() {
+        return backend.runtimeServices();
+    }
+
     @NmGet("/api/v1/keybinds")
     @NmApi(tag = "runtime", summary = "The keybind registry: every key binding packages"
             + " registered with neo.input.bindKey")

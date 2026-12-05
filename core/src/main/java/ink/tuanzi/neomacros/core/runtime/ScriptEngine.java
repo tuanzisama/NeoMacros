@@ -116,6 +116,38 @@ public interface ScriptEngine extends AutoCloseable {
         }
 
         /**
+         * Invokes one member of the last imported module's {@code export}
+         * object (the service channel's target), waiting for the returned
+         * promise. The arguments are neutral data (as produced by the
+         * binding layer's snapshot); the result completes with neutral data
+         * — plain maps, lists, strings, numbers, booleans, null. A failure
+         * completes exceptionally with {@link ServiceFailure}
+         * ({@code remote_error} carrying the service-side message and stack;
+         * {@code unknown_method} when the member is missing or not callable;
+         * {@code not_transferable} when an argument or the result cannot
+         * cross). The future itself never times out: the caller bounds the
+         * wait.
+         */
+        default java.util.concurrent.CompletableFuture<Object> callExportMember(
+                String export, String member, Object[] args) {
+            java.util.concurrent.CompletableFuture<Object> failed =
+                    new java.util.concurrent.CompletableFuture<>();
+            failed.completeExceptionally(new ScriptError(
+                    "this engine does not support service calls"));
+            return failed;
+        }
+
+        /**
+         * The members of the last imported module's {@code export} object as
+         * neutral descriptors ({@code {name, function}} entries, function
+         * telling whether the member is callable); engines without export
+         * inspection return an empty list.
+         */
+        default java.util.List<Map<String, Object>> listExportMembers(String export) {
+            return java.util.List.of();
+        }
+
+        /**
          * Evaluates one REPL expression in the session's global scope with
          * script semantics: top-level {@code let/const/function} persist in
          * the global lexical environment across evaluations, and a promise

@@ -53,6 +53,12 @@ public interface PanelBackend {
     KeybindsResponse keybinds();
 
     /**
+     * The running services (loaded packages exporting a {@code service}
+     * object) with their methods and call counts; plain thread-safe state.
+     */
+    ink.tuanzi.neomacros.fabric.web.v1.RuntimeServicesResponse runtimeServices();
+
+    /**
      * The migration plan of a package that predates the package model: the
      * manifest and entry as they are and as the migration would write them,
      * plus its notes. Nothing is written. Must be called on the game main

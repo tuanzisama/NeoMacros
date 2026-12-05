@@ -117,7 +117,7 @@ public final class LoadedModule implements AutoCloseable {
     }
 
     /** The engine session running this module. */
-    ScriptEngine.EngineSession session() {
+    public ScriptEngine.EngineSession session() {
         return session;
     }
 

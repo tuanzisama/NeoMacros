@@ -65,6 +65,8 @@ public final class E2ERuntime implements AutoCloseable {
         // Synchronous executor: publishes dispatch inline, keeping scenarios deterministic.
         var bus = new EventBus(catalog, Runnable::run);
         var registry = new BindingRegistry("26.3");
+        var serviceRegistry = new ink.tuanzi.neomacros.core.runtime.ServiceRegistry();
+        registry.registerInstance(new ink.tuanzi.neomacros.core.api.ServicesApi(serviceRegistry));
         var bridge = new TestBridge();
         registry.registerAll(List.of(EventsApi.class, ThreadApi.class, ChatApi.class,
                 StorageApi.class, ink.tuanzi.neomacros.core.api.PerformanceApi.class,
@@ -400,7 +402,8 @@ public final class E2ERuntime implements AutoCloseable {
             log(trace.toString());
         });
         var modules = new ModuleManager(runtime, registry, PermissionView.ALLOW_ALL,
-                scriptsDir, m -> log("WARN " + m));
+                scriptsDir, m -> log("WARN " + m))
+                .withServiceRegistry(serviceRegistry);
 
         PortEventWiring.wire(adapter, bus, modules, runtime.tickClock());
 

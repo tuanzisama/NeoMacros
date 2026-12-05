@@ -185,6 +185,11 @@ class WebApiIntegrationTest {
             return new ink.tuanzi.neomacros.fabric.web.v1.KeybindsResponse(List.of(binding(true), binding(false)));
         }
 
+            @Override
+            public ink.tuanzi.neomacros.fabric.web.v1.RuntimeServicesResponse runtimeServices() {
+                return new ink.tuanzi.neomacros.fabric.web.v1.RuntimeServicesResponse(List.of());
+            }
+
         private static ink.tuanzi.neomacros.fabric.web.v1.KeybindingView binding(boolean attached) {
             return new ink.tuanzi.neomacros.fabric.web.v1.KeybindingView("you.auto_welcome/main", "you.auto_welcome", "main",
                     "key.keyboard.j", "keypress", List.of("alt"), "Say hello", attached);

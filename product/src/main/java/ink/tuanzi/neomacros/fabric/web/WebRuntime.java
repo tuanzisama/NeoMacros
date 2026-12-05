@@ -122,6 +122,7 @@ public final class WebRuntime implements PanelBackend, GameRunner,
     private final KeybindRegistryStore keybindRegistry;
     /** What the loaded packages registered right now. */
     private final RuntimeRegistry runtimeRegistry;
+    private volatile ink.tuanzi.neomacros.core.runtime.ServiceRegistry serviceRegistry;
     /** The key the vanilla controls menu currently holds for a mapping name; null when it cannot be read. */
     private final Function<String, String> vanillaKey;
     /** Where the migration keeps the originals of a package it rewrites. */
@@ -395,6 +396,32 @@ public final class WebRuntime implements PanelBackend, GameRunner,
     public KeybindsResponse keybinds() {
         return new KeybindsResponse(runtimeRegistry.keybindings().stream()
                 .map(WebRuntime::toKeybindingView).toList());
+    }
+
+    @Override
+    public ink.tuanzi.neomacros.fabric.web.v1.RuntimeServicesResponse runtimeServices() {
+        var registry = serviceRegistry();
+        List<ink.tuanzi.neomacros.fabric.web.v1.RuntimeServicesResponse.RuntimeServiceView> services =
+                new ArrayList<>();
+        if (registry != null) {
+            for (ink.tuanzi.neomacros.core.runtime.ServiceRegistry.ServiceState state
+                    : registry.list()) {
+                services.add(new ink.tuanzi.neomacros.fabric.web.v1.RuntimeServicesResponse
+                        .RuntimeServiceView(state.id(), state.methods(), state.calls()));
+            }
+        }
+        return new ink.tuanzi.neomacros.fabric.web.v1.RuntimeServicesResponse(
+                List.copyOf(services));
+    }
+
+    /** The service channel's registry, or null before the fabric bootstrap wires it. */
+    public ink.tuanzi.neomacros.core.runtime.ServiceRegistry serviceRegistry() {
+        return serviceRegistry;
+    }
+
+    /** Wires the service registry (fabric bootstrap). */
+    public void serviceRegistry(ink.tuanzi.neomacros.core.runtime.ServiceRegistry registry) {
+        this.serviceRegistry = registry;
     }
 
     @Override
