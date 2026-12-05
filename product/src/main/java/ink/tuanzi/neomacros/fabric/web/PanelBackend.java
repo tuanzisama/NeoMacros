@@ -3,8 +3,12 @@ package ink.tuanzi.neomacros.fabric.web;
 import ink.tuanzi.neomacros.core.runtime.EvalOutcome;
 import ink.tuanzi.neomacros.fabric.web.v1.EventsCatalogResponse;
 import ink.tuanzi.neomacros.fabric.web.v1.FilesResponse;
+import ink.tuanzi.neomacros.fabric.web.v1.KeybindsResponse;
 import ink.tuanzi.neomacros.fabric.web.v1.MacroView;
 import ink.tuanzi.neomacros.fabric.web.v1.Meta;
+import ink.tuanzi.neomacros.fabric.web.v1.MigrationPlan;
+import ink.tuanzi.neomacros.fabric.web.v1.MigrationResult;
+import ink.tuanzi.neomacros.fabric.web.v1.RuntimePackage;
 import ink.tuanzi.neomacros.fabric.web.v1.StateSnapshot;
 import ink.tuanzi.neomacros.fabric.web.v1.TasksResponse;
 
@@ -16,7 +20,7 @@ import ink.tuanzi.neomacros.fabric.web.v1.TasksResponse;
  */
 public interface PanelBackend {
 
-    /** One DevTools console evaluation: the owning macro name plus the outcome. */
+    /** One DevTools console evaluation: the owning package id plus the outcome. */
     record EvalExecution(String macro, EvalOutcome outcome) {
     }
 
@@ -30,10 +34,39 @@ public interface PanelBackend {
     StateSnapshot snapshot();
 
     /**
-     * Runs one macro lifecycle action ({@code enable/disable/start/stop/
-     * reload}). Must be called on the game main thread.
+     * Runs one package lifecycle action ({@code enable/disable/start/stop/
+     * reload}). Must be called on the game main thread. {@code enable},
+     * {@code start}, and {@code reload} on a package that waits for its
+     * migration are a 409 {@code needs_migration}.
      */
     MacroView macroAction(String id, String action);
+
+    /**
+     * What one package registered right now: the lifecycle hooks it exports,
+     * its key bindings, event subscriptions, client commands, and declared
+     * dependencies. Must be called on the game main thread (it discovers);
+     * unknown ids are a 404.
+     */
+    RuntimePackage runtimePackage(String id);
+
+    /** The keybind registry, every remembered key binding; plain thread-safe state. */
+    KeybindsResponse keybinds();
+
+    /**
+     * The migration plan of a package that predates the package model: the
+     * manifest and entry as they are and as the migration would write them,
+     * plus its notes. Nothing is written. Must be called on the game main
+     * thread; unknown ids are a 404 and a current package a 409.
+     */
+    MigrationPlan migrationPlan(String id);
+
+    /**
+     * Applies the migration of one package: the originals are backed up
+     * outside the macros root, the plan is written, and the package is
+     * re-read. Must be called on the game main thread; a plan that cannot be
+     * applied is a 409 {@code migration_not_applicable}.
+     */
+    MigrationResult applyMigration(String id);
 
     /**
      * The task-manager snapshot: active tasks plus the bounded history.
@@ -109,21 +142,17 @@ public interface PanelBackend {
     void reveal(String path);
 
     /**
-     * Creates a macro scaffold (manifest + entry template) in a category,
-     * stored under {@code <category>/<author>.<name>/}. Must be called on the
-     * game main thread.
+     * Creates a package scaffold (a {@code neomacro.json} manifest and an
+     * entry template with the {@code onLoad} / {@code onUnload} hooks), stored
+     * under {@code <author>.<name>/}. Must be called on the game main thread.
+     *
+     * @param lifecycle the load timing ({@code always}, {@code world},
+     *                  {@code manual}); {@code world} when null or blank
      */
-    MacroView createMacro(String category, String author, String name, String description);
+    MacroView createMacro(String author, String name, String description, String lifecycle);
 
     /**
-     * Moves one macro folder to another category (identity, persisted
-     * state, and key bindings follow the manifest name). Must be called on
-     * the game main thread.
-     */
-    MacroView moveMacro(String from, String to);
-
-    /**
-     * Deletes one macro (folder, loaded instance, and persisted state).
+     * Deletes one package (folder, loaded instance, and persisted state).
      * Must be called on the game main thread.
      */
     void deleteMacro(String id);

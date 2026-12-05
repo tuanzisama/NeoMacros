@@ -74,11 +74,14 @@ class PackageIdMigratorTest {
         assertTrue(text.contains("customFlag: keep-me"), text);
         assertTrue(text.contains("package_id: \"neomacros.hello_key\""), text);
 
-        MacroManifest parsed = ManifestParser.parse(migrated, m -> { });
+        // The YAML manifest is a legacy one afterwards: the key migration
+        // only adds the identity, the package model is the migrator's business.
+        var old = ink.tuanzi.neomacros.core.module.legacy.LegacyManifestParser.read(migrated);
+        MacroManifest parsed = old.identity();
         assertEquals("neomacros.hello_key", parsed.packageId());
         assertEquals("hello_key", parsed.name());
         assertEquals("neomacros", parsed.author());
-        assertEquals("key.keyboard.j", parsed.configOrEmpty().keypress().keyCode());
+        assertEquals("key.keyboard.j", old.facts().key());
 
         // Idempotent second pass does nothing
         var second = PackageIdMigrator.migrateIfNeeded(migrated, m -> { }, null);
@@ -98,7 +101,8 @@ class PackageIdMigratorTest {
         assertEquals("alice_dev.my_svc2", result.packageId());
 
         Path migrated = root.resolve("services").resolve("alice_dev.my_svc2");
-        MacroManifest parsed = ManifestParser.parse(migrated, m -> { });
+        MacroManifest parsed = ManifestParser.parseText(
+                Files.readString(migrated.resolve("neomacro.json")), "neomacro.json", m -> { });
         assertEquals("alice_dev.my_svc2", parsed.packageId());
         assertEquals("my_svc2", parsed.name());
         assertEquals("alice_dev", parsed.author());
@@ -123,7 +127,9 @@ class PackageIdMigratorTest {
                 () -> PackageIdMigrator.migrateIfNeeded(legacy, m -> { }, null));
         assertTrue(e.getMessage().contains("already exists"), e.getMessage());
         // Original existing folder is untouched
-        assertEquals("2.0.0", ManifestParser.parse(existing, m -> { }).version());
+        assertEquals("2.0.0",
+                ink.tuanzi.neomacros.core.module.legacy.LegacyManifestParser.read(existing)
+                        .identity().version());
     }
 
     @Test

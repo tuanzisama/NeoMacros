@@ -40,28 +40,30 @@ public final class ScriptFixtures {
     }
 
     /**
-     * Writes one event-type script folder: the identity block in package_id
-     * format, any {@code extraManifestLines} (top-level manifest lines such
-     * as a permissions declaration), the event config, and the entry file.
+     * Writes one package folder: a strict {@code neomacro.json} (identity in
+     * package_id format, then any {@code extraManifestFields} — JSON member
+     * lines such as {@code "permissions": ["fs"]}) and the entry file. The
+     * entry source is used verbatim: a scenario that needs a lifecycle hook
+     * exports it itself.
      */
     public static Path write(Path scriptsDir, String scriptName, String source,
-                             String... extraManifestLines) throws IOException {
+                             String... extraManifestFields) throws IOException {
         String slug = slug(scriptName);
         String packageId = AUTHOR + "." + slug;
         Path folder = scriptsDir.resolve(packageId);
         Files.createDirectories(folder);
         StringBuilder manifest = new StringBuilder();
-        manifest.append("package_id: ").append(packageId).append('\n');
-        manifest.append("name: ").append(slug).append('\n');
-        manifest.append("version: 1.0.0\n");
-        manifest.append("author: ").append(AUTHOR).append('\n');
-        for (String line : extraManifestLines) {
-            manifest.append(line).append('\n');
+        manifest.append("{\n");
+        manifest.append("  \"package_id\": \"").append(packageId).append("\",\n");
+        manifest.append("  \"name\": \"").append(slug).append("\",\n");
+        manifest.append("  \"version\": \"1.0.0\",\n");
+        manifest.append("  \"author\": \"").append(AUTHOR).append("\"");
+        for (String field : extraManifestFields) {
+            manifest.append(",\n  ").append(field);
         }
-        manifest.append("category: event\n");
-        manifest.append("config:\n  event:\n    on: [game:start]\n");
-        Files.writeString(folder.resolve("neomacro.yml"), manifest.toString());
-        Files.writeString(folder.resolve("index.js"), source + "\nexport function startup() {}\n");
+        manifest.append("\n}\n");
+        Files.writeString(folder.resolve("neomacro.json"), manifest.toString());
+        Files.writeString(folder.resolve("index.js"), source + "\n");
         return folder;
     }
 }

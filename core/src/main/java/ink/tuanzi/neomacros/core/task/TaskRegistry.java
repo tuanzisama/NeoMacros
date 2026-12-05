@@ -1,7 +1,5 @@
 package ink.tuanzi.neomacros.core.task;
 
-import ink.tuanzi.neomacros.core.module.manifest.ScriptCategory;
-
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -11,7 +9,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Registry of macro tasks: one {@link ScriptTask} per macro activation.
+ * Registry of package activations: one {@link ScriptTask} per loaded package.
  * Active tasks live in a concurrent map; finished ones move into a bounded
  * history (newest last, oldest evicted). State changes fan out to
  * {@code started/updated/ended} dispatchers (the web panel mirrors them over
@@ -68,30 +66,20 @@ public final class TaskRegistry {
     }
 
     /**
-     * Starts a task for a macro activation: {@code packageId} is the owning
-     * module's runtime key (the id every module lookup takes) and
-     * {@code macro} its display name. Returns the task; it is already
-     * visible to dispatchers.
+     * Starts a task for one package activation: {@code packageId} is the
+     * owning module's runtime key (the id every module lookup takes).
+     * Returns the task; it is already visible to dispatchers.
      */
-    public ScriptTask start(String packageId, String macro, ScriptCategory category, String startedBy) {
+    public ScriptTask start(String packageId, String startedBy) {
         Metadata metadata = captureMetadata();
         long id = SEQUENCE.incrementAndGet();
         long now = System.currentTimeMillis();
-        ScriptTask task = new ScriptTask(id, packageId, macro, category, startedBy, now,
+        ScriptTask task = new ScriptTask(id, packageId, startedBy, now,
                 metadata.playerUuid(), metadata.playerName(), metadata.gameType(),
                 metadata.serverAddress(), metadata.mcVersion());
         active.put(id, task);
         dispatch(TaskEvent.STARTED, task);
         return task;
-    }
-
-    /** Counts one startup trigger delivered to the task; unknown ids are ignored. */
-    public void countTrigger(long taskId) {
-        ScriptTask task = active.get(taskId);
-        if (task != null) {
-            task.countTrigger();
-            dispatch(TaskEvent.UPDATED, task);
-        }
     }
 
     /**

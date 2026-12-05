@@ -11,36 +11,43 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The input expansion: injection (press/release/hold/set) and the unified
- * subscription shape for registrations.
+ * The input expansion: injection (press/release/hold/set), the movement
+ * hold, and {@code unregister} after the keybind model change.
  */
 class InputApiExpansionTest {
 
-    /** Recording bridge: captures every call in order. */
+    /** Recording bridge: captures every injection in order and tracks held binds. */
     static final class RecordingBridge implements InputApi.InputBridge {
         final List<String> calls = new ArrayList<>();
+
+        // Key mappings are not this test's subject (see InputApiBindKeyTest).
+        @Override
+        public void ensureKeyMapping(String translationKey, String key) {
+        }
+
+        @Override
+        public String currentKey(String translationKey) {
+            return null;
+        }
+
+        @Override
+        public void rebindKeyMapping(String translationKey, String key) {
+        }
+
+        @Override
+        public void attachKeyHandler(String translationKey,
+                                     java.util.function.Consumer<ink.tuanzi.neomacros.port.model.KeyPress> handler,
+                                     String on, List<String> modifiers) {
+        }
+
+        @Override
+        public void releaseKeyHandler(String translationKey) {
+        }
         /** Bind names currently held (drives bindDown / pressedKeys). */
         final java.util.Set<String> held = new java.util.LinkedHashSet<>();
 
         @Override
-        public Object registerKeybind(String keyName, java.util.function.Consumer<Integer> sink) {
-            calls.add("register:" + keyName);
-            return "kb-handle";
-        }
-
-        @Override
-        public Object registerKeyPress(String keyName, Runnable sink) {
-            calls.add("keypress:" + keyName);
-            return "kp-handle";
-        }
-
-        @Override
         public void onScroll(java.util.function.DoubleConsumer sink) {
-        }
-
-        @Override
-        public void unregister(Object handle) {
-            calls.add("unregister:" + handle);
         }
 
         @Override
@@ -102,33 +109,14 @@ class InputApiExpansionTest {
     }
 
     @Test
-    void registrationsReturnSubscriptionsThatCancel() {
+    void unregisterOnlyCancelsASubscription() {
         RecordingBridge bridge = new RecordingBridge();
         InputApi api = new InputApi(bridge);
 
-        InputApi.Subscription keybind =
-                (InputApi.Subscription) api.registerKeybind("key.keyboard.k", () -> {
-                });
-        keybind.cancel();
-        assertEquals(List.of("register:key.keyboard.k", "unregister:kb-handle"),
-                bridge.calls, "subscription cancel unregisters the bridge handle");
-
-        InputApi.Subscription press =
-                (InputApi.Subscription) api.registerKeyPress("key.keyboard.p", () -> {
-                });
-        assertTrue(press instanceof InputApi.Subscription);
-        press.cancel();
-        assertEquals("unregister:kp-handle",
-                bridge.calls.get(bridge.calls.size() - 1));
-    }
-
-    @Test
-    void legacyHandlesStillRouteToUnregister() {
-        RecordingBridge bridge = new RecordingBridge();
-        InputApi api = new InputApi(bridge);
+        // The pre-0.9 opaque handles are gone: anything that is not a
+        // subscription is ignored instead of reaching the bridge.
         api.unregister("opaque-handle");
-        assertEquals(List.of("unregister:opaque-handle"), bridge.calls,
-                "opaque handles keep flowing through to the bridge");
+        assertTrue(bridge.calls.isEmpty());
     }
 
     /**

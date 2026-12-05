@@ -4,20 +4,26 @@ import ink.tuanzi.neomacros.core.api.bindgen.BindingRegistry;
 import ink.tuanzi.neomacros.core.api.bindgen.LoadTracker;
 import ink.tuanzi.neomacros.core.api.bindgen.PermissionView;
 import ink.tuanzi.neomacros.core.api.bindgen.PermissionViewResolver;
+import ink.tuanzi.neomacros.core.module.legacy.LegacyManifestParser;
+import ink.tuanzi.neomacros.core.module.legacy.LegacyManifestParser.LegacyFacts;
+import ink.tuanzi.neomacros.core.module.legacy.LegacyManifestParser.LegacyPackage;
 import ink.tuanzi.neomacros.core.module.manifest.CategoryFolderMigrator;
+import ink.tuanzi.neomacros.core.module.manifest.MacroManifest;
 import ink.tuanzi.neomacros.core.module.manifest.ManifestParseException;
 import ink.tuanzi.neomacros.core.module.manifest.ManifestParser;
-import ink.tuanzi.neomacros.core.module.manifest.ScriptCategory;
 import ink.tuanzi.neomacros.core.runtime.ScriptContext;
 import ink.tuanzi.neomacros.core.runtime.ScriptEngine;
 import ink.tuanzi.neomacros.core.runtime.ScriptError;
 import ink.tuanzi.neomacros.core.runtime.ScriptRuntime;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,23 +32,36 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
- * Discovers, loads, unloads, and reloads script folders directly below the
- * macros root (one folder with a {@code neomacro.*} manifest per script;
- * legacy category directories are flattened automatically). Loading opens a
- * fresh engine session per module,
- * installs the binding tree, imports the resolved entry file, requires the
- * {@code startup} export, wires the manifest-declared triggers (event
- * auto-subscriptions, the service activation call), reads the {@code
- * dispose} export, and tracks every acquired resource for teardown. Invalid
- * folders are collected as {@link ScriptLoadError}s instead of aborting
- * discovery. Load failures mark the module {@code failed} and surface
- * through the error sink without affecting other modules.
+ * Discovers, loads, unloads, and reloads the package folders directly below
+ * the macros root, and drives their lifecycle hooks.
+ *
+ * <p><b>Discovery</b> gives every folder one of three outcomes. A current
+ * package ({@code neomacro.json}, strict JSON) becomes a loadable entry. A
+ * package that predates 0.9 — a {@code neomacro.yml} beside or instead of
+ * the JSON, or old behavior fields inside the JSON — becomes a
+ * <em>needs migration</em> entry: it is listed like any other, with the
+ * facts its old manifest declared, but it is never loaded. Anything else
+ * lands in {@link #errors()}.</p>
+ *
+ * <p><b>Loading</b> one entry opens a fresh engine session, imports the
+ * entry (its top-level code runs and its top-level awaits settle), and
+ * then follows the load protocol: an entry that still exports
+ * {@code startup} or {@code dispose} is rejected and unloaded; every
+ * exported lifecycle hook must be a function; {@code onInstall} or
+ * {@code onUpdate} runs as a gate the host waits for; the version is
+ * recorded; {@code onLoad} is notified without waiting. Afterwards the host
+ * only calls the package's hooks at its lifecycle points — keys, events,
+ * and timers are the package's own registrations.</p>
  *
  * <p>Every module lookup is keyed by the package id ({@code <author>.<name>}):
  * the loaded table, the enable filter, the load-error notifications, and the
@@ -50,8 +69,11 @@ import java.util.stream.Stream;
  */
 public final class ModuleManager implements AutoCloseable {
 
-    /** Export every macro must define: the startup entry invoked per trigger. */
-    public static final String STARTUP_EXPORT = "startup";
+    /** Export names a package entry must not use: the pre-0.9 activation and cleanup hooks. */
+    public static final List<String> RESERVED_EXPORTS = List.of("startup", "dispose");
+
+    /** Shipped bound on the {@code onInstall} / {@code onUpdate} gates. */
+    public static final Duration DEFAULT_GATE_TIMEOUT = Duration.ofSeconds(30);
 
     private final ScriptRuntime runtime;
     private final BindingRegistry bindings;
@@ -60,14 +82,22 @@ public final class ModuleManager implements AutoCloseable {
     private final Consumer<String> warn;
     // Concurrent maps: mutations serialize on one caller thread, but the
     // game main thread reads them between frames while that thread works.
-    /** Loaded modules keyed by package id. */
-    private final Map<String, LoadedModule> loaded = new ConcurrentHashMap<>();
+    /**
+     * Loaded modules keyed by package id, iterated in package id order:
+     * phases load in that order and so do the session hooks.
+     */
+    private final Map<String, LoadedModule> loaded = new ConcurrentSkipListMap<>();
     private final Map<Path, Map<String, Long>> watchedFolders = new ConcurrentHashMap<>();
+    /** Entries whose last load was rejected for a reserved export name, by package id. */
+    private final Map<String, PackageCompat> loadCompat = new ConcurrentHashMap<>();
     private volatile ink.tuanzi.neomacros.core.event.EventCatalog eventCatalog;
     private volatile ink.tuanzi.neomacros.core.task.TaskRegistry taskRegistry;
     private volatile ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator.MigrationListener migrationListener;
+    private volatile VersionTable versionTable;
     /** Consulted with the package id of a candidate entry. */
     private Predicate<String> autoloadFilter = id -> true;
+    private volatile Duration gateTimeout = DEFAULT_GATE_TIMEOUT;
+    private volatile Duration unloadTimeout = LoadedModule.DEFAULT_UNLOAD_TIMEOUT;
     private final List<Consumer<LoadedModule>> loadListeners = new CopyOnWriteArrayList<>();
     private final List<Consumer<LoadedModule>> unloadListeners = new CopyOnWriteArrayList<>();
     private final List<java.util.function.BiConsumer<String, ScriptError>> loadErrorListeners =
@@ -89,7 +119,7 @@ public final class ModuleManager implements AutoCloseable {
     }
 
     /**
-     * Creates the manager with a per-script view resolver (the trust gate):
+     * Creates the manager with a per-package view resolver (the trust gate):
      * the resolver receives the package id and declared capabilities and
      * returns the binding view plus content hash for this load.
      */
@@ -112,11 +142,7 @@ public final class ModuleManager implements AutoCloseable {
         return this;
     }
 
-    /**
-     * Installs the event catalog used to validate {@code config.event.on}
-     * names at load time. Without it (bare test harnesses) declared event
-     * names are not validated against the catalog.
-     */
+    /** Keeps the event catalog on hand for the surfaces that list what is subscribable. */
     public ModuleManager withEventCatalog(ink.tuanzi.neomacros.core.event.EventCatalog catalog) {
         this.eventCatalog = catalog;
         return this;
@@ -127,9 +153,36 @@ public final class ModuleManager implements AutoCloseable {
         return eventCatalog;
     }
 
-    /** Installs the task registry receiving one task per macro activation. */
+    /** Installs the task registry receiving one task per package activation. */
     public ModuleManager withTaskRegistry(ink.tuanzi.neomacros.core.task.TaskRegistry registry) {
         this.taskRegistry = registry;
+        return this;
+    }
+
+    /**
+     * Installs the version table driving the {@code onInstall} /
+     * {@code onUpdate} gates. Without one no gate hook is called and no
+     * version is recorded.
+     */
+    public ModuleManager withVersionTable(VersionTable table) {
+        this.versionTable = table;
+        return this;
+    }
+
+    /** The installed version table, or null when none was installed. */
+    public VersionTable versionTable() {
+        return versionTable;
+    }
+
+    /** Bounds the {@code onInstall} / {@code onUpdate} gates (tests shorten it). */
+    public ModuleManager withGateTimeout(Duration timeout) {
+        this.gateTimeout = timeout;
+        return this;
+    }
+
+    /** Bounds {@code onUnload} (tests shorten it). */
+    public ModuleManager withUnloadTimeout(Duration timeout) {
+        this.unloadTimeout = timeout;
         return this;
     }
 
@@ -164,7 +217,7 @@ public final class ModuleManager implements AutoCloseable {
 
     /**
      * Registers a listener invoked when files inside an already-watched
-     * script folder changed on disk (edited, added, or removed — the forward-
+     * package folder changed on disk (edited, added, or removed — the forward-
      * slash paths relative to the folder). Newly created folders surface
      * through the load listeners; deleted folders through
      * {@link #onFolderRemoved} (plus unload for the loaded ones).
@@ -175,7 +228,7 @@ public final class ModuleManager implements AutoCloseable {
     }
 
     /**
-     * Registers a listener invoked when an already-watched script folder
+     * Registers a listener invoked when an already-watched package folder
      * disappeared from disk (deleted or renamed outside the panel).
      */
     public ModuleManager onFolderRemoved(Consumer<Path> listener) {
@@ -185,9 +238,8 @@ public final class ModuleManager implements AutoCloseable {
 
     /**
      * Registers a listener invoked with the valid entries at the end of
-     * every discovery (the host moves per-package state that is still keyed
-     * by a legacy bare name onto the package id here). The listener runs on
-     * the calling thread and must not load or unload modules.
+     * every discovery (needs-migration entries included). The listener runs
+     * on the calling thread and must not load or unload modules.
      */
     public ModuleManager onDiscovered(Consumer<List<ScriptEntry>> listener) {
         discoveryListeners.add(listener);
@@ -195,11 +247,12 @@ public final class ModuleManager implements AutoCloseable {
     }
 
     /**
-     * Scans the macros root one level deep and returns the valid script
-     * entries (folders sorted by name). Legacy category directories from the
-     * two-level layout are flattened first; folders rejected by migration,
-     * parse, or validation land in {@link #errors()}. The package id is the
-     * uniqueness key: two authors may ship packages that share a bare name.
+     * Scans the macros root one level deep and returns the valid entries
+     * (folders sorted by name): current packages and needs-migration
+     * packages alike. Legacy category directories from the two-level layout
+     * are flattened first; folders rejected by migration, parse, or
+     * validation land in {@link #errors()}. The package id is the uniqueness
+     * key: two authors may ship packages that share a bare name.
      */
     public List<ScriptEntry> discover() {
         CategoryFolderMigrator.flattenIfNeeded(macrosRoot, warn);
@@ -217,38 +270,20 @@ public final class ModuleManager implements AutoCloseable {
         }
         for (Path folder : folders) {
             Path effectiveFolder = folder;
-            ink.tuanzi.neomacros.core.module.manifest.MacroManifest manifest;
             try {
                 var migration = ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator
                         .migrateIfNeeded(folder, warn, migrationListener);
                 effectiveFolder = migration.folder();
-                manifest = ManifestParser.parse(effectiveFolder, warn);
-                manifest.validateFor(manifest.category(), warn);
+                ScriptEntry entry = inspect(effectiveFolder);
+                if (!ids.add(entry.id())) {
+                    errors.add(new ScriptLoadError(effectiveFolder,
+                            "duplicate package_id '" + entry.id() + "' (already used by another folder)"));
+                    continue;
+                }
+                entries.add(entry);
             } catch (ManifestParseException e) {
                 errors.add(new ScriptLoadError(effectiveFolder, e.getMessage()));
-                continue;
             }
-            String folderName = effectiveFolder.getFileName().toString();
-            if (!folderName.equals(manifest.packageId())) {
-                errors.add(new ScriptLoadError(effectiveFolder,
-                        "folder name '" + folderName + "' does not match package_id '"
-                                + manifest.packageId() + "' (rename folder to '"
-                                + manifest.packageId() + "')"));
-                continue;
-            }
-            Path entryFile = resolveEntry(effectiveFolder, manifest);
-            if (entryFile == null) {
-                errors.add(new ScriptLoadError(effectiveFolder,
-                        "'" + manifest.packageId() + "': no entry file (index.js or manifest 'main')"));
-                continue;
-            }
-            if (!ids.add(manifest.packageId())) {
-                errors.add(new ScriptLoadError(effectiveFolder,
-                        "duplicate package_id '" + manifest.packageId()
-                                + "' (already used by another folder)"));
-                continue;
-            }
-            entries.add(new ScriptEntry(manifest.category(), effectiveFolder, manifest, entryFile));
         }
         lastEntries = List.copyOf(entries);
         lastErrors = List.copyOf(errors);
@@ -258,32 +293,90 @@ public final class ModuleManager implements AutoCloseable {
         return entries;
     }
 
+    /**
+     * Classifies one folder. A {@code neomacro.yml} marks a legacy package
+     * whatever it contains (it wins over a JSON beside it, as the old
+     * runtime resolved them). Otherwise the JSON must parse as strict JSON
+     * first — a syntax error is an error, not a migration — and is a
+     * legacy package when its top level carries an old behavior field.
+     */
+    private ScriptEntry inspect(Path folder) throws ManifestParseException {
+        String folderName = folder.getFileName().toString();
+        if (LegacyManifestParser.hasLegacyYaml(folder)) {
+            LegacyPackage legacy = LegacyManifestParser.read(folder);
+            return entry(folder, folderName, legacy.identity(), legacy.facts());
+        }
+        Path json = folder.resolve(ManifestParser.FILE_NAME);
+        if (!Files.isRegularFile(json)) {
+            throw new ManifestParseException(folderName + ": no " + ManifestParser.FILE_NAME + " found");
+        }
+        String text;
+        try {
+            text = Files.readString(json, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new ManifestParseException(ManifestParser.FILE_NAME
+                    + ": cannot read manifest: " + e.getMessage(), e);
+        }
+        Map<String, Object> document = ManifestParser.readDocument(text, ManifestParser.FILE_NAME);
+        if (LegacyManifestParser.hasLegacyFields(document)) {
+            LegacyPackage legacy = LegacyManifestParser.parseText(text, ManifestParser.FILE_NAME);
+            return entry(folder, folderName, legacy.identity(), legacy.facts());
+        }
+        return entry(folder, folderName, MacroManifest.from(document, ManifestParser.FILE_NAME, warn), null);
+    }
+
+    /** Validates the folder name against the package id and resolves the entry file. */
+    private static ScriptEntry entry(Path folder, String folderName, MacroManifest manifest,
+                                     LegacyFacts legacy) throws ManifestParseException {
+        if (!folderName.equals(manifest.packageId())) {
+            throw new ManifestParseException("folder name '" + folderName + "' does not match package_id '"
+                    + manifest.packageId() + "' (rename folder to '" + manifest.packageId() + "')");
+        }
+        Path entryFile = resolveEntry(folder, manifest);
+        if (entryFile == null) {
+            throw new ManifestParseException("'" + manifest.packageId()
+                    + "': no entry file (manifest 'main' or index.js)");
+        }
+        return new ScriptEntry(folder, manifest, legacy, entryFile);
+    }
+
+    /**
+     * The entry module: the manifest {@code main} when it is declared (npm
+     * semantics — it wins over a coexisting {@code index.js} and must
+     * exist), else {@code index.js}.
+     */
+    private static Path resolveEntry(Path folder, MacroManifest manifest) throws ManifestParseException {
+        String main = manifest.main();
+        if (main.isEmpty()) {
+            Path index = folder.resolve("index.js");
+            return Files.isRegularFile(index) ? index : null;
+        }
+        Path target = folder.resolve(main).normalize();
+        if (!target.startsWith(folder.normalize())) {
+            throw new ManifestParseException("'" + manifest.packageId()
+                    + "': manifest 'main' escapes the package folder: " + main);
+        }
+        return Files.isRegularFile(target) ? target : null;
+    }
+
     /** The folders rejected by the most recent discovery, with reasons. */
     public List<ScriptLoadError> errors() {
         return lastErrors;
     }
 
-    /** The valid entries from the most recent discovery. */
+    /** The valid entries (needs-migration ones included) from the most recent discovery. */
     public List<ScriptEntry> entries() {
         return lastEntries;
     }
 
-    /** Resolves the entry file: {@code index.js} first, then the manifest {@code main}. */
-    private Path resolveEntry(Path folder, ink.tuanzi.neomacros.core.module.manifest.MacroManifest manifest) {
-        Path index = folder.resolve("index.js");
-        if (Files.isRegularFile(index)) {
-            return index;
-        }
-        if (!manifest.main().isEmpty()) {
-            Path main = folder.resolve(manifest.main()).normalize();
-            if (!main.startsWith(folder.normalize())) {
-                warn.accept("'" + manifest.packageId() + "': manifest 'main' escapes the script folder: "
-                        + manifest.main());
-                return null;
-            }
-            return Files.isRegularFile(main) ? main : null;
-        }
-        return null;
+    /**
+     * The package's relation to the current model. Discovery tells a legacy
+     * manifest; a current manifest whose entry was rejected for exporting
+     * {@code startup} or {@code dispose} is remembered until it loads.
+     */
+    public PackageCompat compatOf(ScriptEntry entry) {
+        PackageCompat recorded = loadCompat.get(entry.id());
+        return recorded != null ? recorded : entry.compat();
     }
 
     /** Loads one discovered entry; returns the loaded module. */
@@ -293,13 +386,18 @@ public final class ModuleManager implements AutoCloseable {
 
     /** Loads one discovered entry, attributing the activation to {@code startedBy}. */
     private LoadedModule load(ScriptEntry entry, String startedBy) throws ScriptError {
-        // The package id is the runtime key (loaded table, trust gate, tasks,
-        // context); the bare manifest name only labels the context.
+        // The package id is the runtime key everywhere, the context label
+        // included: two authors may share a bare name, so every per-package
+        // surface (console, network, memory, tasks) names the id.
         String id = entry.id();
-        String name = entry.manifest().name();
-        validateEventNames(entry);
-        ScriptContext context = runtime.createContext(name);
+        if (entry.needsMigration()) {
+            throw new ScriptError("'" + id + "' needs migration before it can load: its manifest"
+                    + " predates NeoMacros 0.9.0", null, null, null, null, ScriptError.NEEDS_MIGRATION);
+        }
+        ScriptContext context = runtime.createContext(id);
         LoadedModule module = new LoadedModule(entry, entry.entryFile(), context);
+        module.unloadTimeout(unloadTimeout);
+        module.unloadErrorSink(error -> warn.accept(error.getMessage()));
         // Attribution lives on the context loop thread for the module's whole
         // lifetime: event callbacks and async continuations run there long after
         // loading, and they all resolve their context through this marker. The
@@ -313,54 +411,177 @@ public final class ModuleManager implements AutoCloseable {
                     viewResolver.resolve(id, entry.manifest().permissions());
             module.permissions(resolved);
             session.installBindings(bindings.neoTree(resolved.view()));
-            session.importModule(name, entry.entryFile());
-            session.readExportedFunction("dispose").ifPresent(module::disposeHook);
-            if (session.readExportedFunction(STARTUP_EXPORT).isEmpty()) {
-                throw new ScriptError("'" + name + "' must export a startup(...) function"
-                        + " (see the migration guide)", null, entry.entryFile().toString(), null, null);
-            }
-            subscribeManifestEvents(module);
+            // The entry's top-level code runs here and its top-level awaits
+            // settle before the import returns.
+            session.importModule(id, entry.entryFile());
+            rejectReservedExports(module, session);
+            EnumSet<LifecycleHook> hooks = readHooks(module, session);
+            // The hooks become the module's only once its load succeeded: a
+            // package whose gate failed never ran, so it is not told to unload.
+            passVersionGate(module, hooks);
+            module.hooks(hooks);
             loaded.put(id, module);
+            loadCompat.remove(id);
             if (taskRegistry != null) {
-                module.taskId(taskRegistry.start(id, name, entry.category(), startedBy).taskId());
+                module.taskId(taskRegistry.start(id, startedBy).taskId());
             }
-            if (entry.category() == ScriptCategory.SERVICES) {
-                // Single activation call; long-running services keep themselves
-                // alive through subscriptions or an async loop inside startup.
-                if (taskRegistry != null && module.taskId() != 0) {
-                    taskRegistry.countTrigger(module.taskId());
-                }
-                session.invokeExport(STARTUP_EXPORT, Map.of()).whenComplete((found, error) -> {
-                    if (error != null) {
-                        warn.accept("startup of '" + id + "' failed: " + error.getMessage());
-                    }
-                });
-            }
+            // A notification the host never waits for.
+            notifyHook(module, LifecycleHook.ON_LOAD, null);
             for (Consumer<LoadedModule> listener : loadListeners) {
                 listener.accept(module);
             }
             return module;
         } catch (RuntimeException e) {
+            // Top-level side effects already happened: they go with the context.
             module.close();
             throw e instanceof ScriptError se ? se
                     : new ScriptError("module load failed: " + id, e, entry.entryFile().toString(), null, null);
-        } finally {
-            // No LoadTracker.end here: callbacks keep resolving their context
-            // through the loop-thread marker until the context closes.
         }
     }
 
-    /** Loads every discovered, enabled script whose lifecycle matches the phase. */
+    /**
+     * An entry that exports {@code startup} or {@code dispose} was written
+     * for the old model. It is rejected whatever the type of that export —
+     * the two names are simply reserved.
+     */
+    private void rejectReservedExports(LoadedModule module, ScriptEngine.EngineSession session)
+            throws ScriptError {
+        for (String reserved : RESERVED_EXPORTS) {
+            if (session.hasExport(reserved)) {
+                loadCompat.put(module.id(), PackageCompat.LEGACY_STARTUP);
+                throw new ScriptError("'" + module.id() + "' exports " + reserved + ": packages use"
+                        + " lifecycle hooks (onLoad, onUnload) since NeoMacros 0.9.0 — migrate the package",
+                        null, module.source().toString(), null, null, ScriptError.LEGACY_STARTUP);
+            }
+        }
+    }
+
+    /** The lifecycle hooks the entry exports; an exported non-function is a load error. */
+    private EnumSet<LifecycleHook> readHooks(LoadedModule module, ScriptEngine.EngineSession session)
+            throws ScriptError {
+        EnumSet<LifecycleHook> hooks = EnumSet.noneOf(LifecycleHook.class);
+        for (LifecycleHook hook : LifecycleHook.values()) {
+            switch (session.exportKind(hook.export())) {
+                case MISSING -> {
+                }
+                case FUNCTION -> hooks.add(hook);
+                case VALUE -> throw new ScriptError("lifecycle hook '" + hook.export() + "' of '"
+                        + module.id() + "' must be a function", null, module.source().toString(),
+                        null, null);
+            }
+        }
+        return hooks;
+    }
+
+    /**
+     * The version gate: {@code onInstall} when no version of the package was
+     * recorded, {@code onUpdate(previous)} when the recorded one differs
+     * from the manifest. Both are awaited; a failure fails the load and
+     * leaves the record untouched so the next load retries.
+     */
+    private void passVersionGate(LoadedModule module, Set<LifecycleHook> hooks) throws ScriptError {
+        VersionTable table = versionTable;
+        if (table == null) {
+            return;
+        }
+        String id = module.id();
+        String manifestVersion = module.entry().manifest().version();
+        String recorded = table.recorded(id);
+        if (recorded == null) {
+            awaitGate(module, hooks, LifecycleHook.ON_INSTALL, null, "first install");
+        } else if (!recorded.equals(manifestVersion)) {
+            awaitGate(module, hooks, LifecycleHook.ON_UPDATE, recorded, "previous version " + recorded);
+        }
+        if (!manifestVersion.equals(recorded)) {
+            table.record(id, manifestVersion);
+        }
+    }
+
+    /** Runs one gate hook and waits for its promise, at most {@link #gateTimeout}. */
+    private void awaitGate(LoadedModule module, Set<LifecycleHook> hooks, LifecycleHook hook,
+                           Object argument, String detail) throws ScriptError {
+        if (!hooks.contains(hook)) {
+            return;
+        }
+        CompletableFuture<Boolean> call = module.session().invokeExportAwait(hook.export(), argument);
+        boolean invoked;
+        try {
+            invoked = call.get(gateTimeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            throw gateError(module, hook, "did not settle within " + LoadedModule.describe(gateTimeout)
+                    + " (" + detail + ")", null);
+        } catch (ExecutionException e) {
+            throw gateError(module, hook, "failed: " + messageOf(e.getCause()), e.getCause());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ScriptError("interrupted while waiting for the lifecycle hook '"
+                    + hook.export() + "' of '" + module.id() + "'", e);
+        }
+        if (!invoked) {
+            throw gateError(module, hook, "is not a function", null);
+        }
+    }
+
+    private ScriptError gateError(LoadedModule module, LifecycleHook hook, String what, Throwable cause) {
+        return new ScriptError("lifecycle hook '" + hook.export() + "' of '" + module.id() + "' " + what
+                + "; the package did not load and its version was not recorded",
+                cause, module.source().toString(), null, null, ScriptError.HOOK_FAILED);
+    }
+
+    /**
+     * Fires one notification hook ({@code onLoad}, the session hooks)
+     * without waiting. A rejection is recorded as a runtime error of the
+     * package; the package stays loaded.
+     */
+    private void notifyHook(LoadedModule module, LifecycleHook hook, Object argument) {
+        if (module.isClosed() || !module.hasHook(hook)) {
+            return;
+        }
+        module.session().invokeExportAwait(hook.export(), argument).whenComplete((found, error) -> {
+            // A module unloaded meanwhile takes its pending notification with it.
+            if (error != null && !module.isClosed()) {
+                runtime.reportScriptError(new ScriptError("lifecycle hook '" + hook.export() + "' of '"
+                        + module.id() + "' failed: " + messageOf(error), error, module.source().toString(),
+                        null, null, ScriptError.HOOK_FAILED));
+            }
+        });
+    }
+
+    private static String messageOf(Throwable error) {
+        if (error == null) {
+            return "unknown error";
+        }
+        return error.getMessage() == null ? error.toString() : error.getMessage();
+    }
+
+    /**
+     * Fires one session notification ({@code onWorldJoin} /
+     * {@code onWorldLeave}) on every loaded package that exports it. The
+     * host calls it before the world phase loads or unloads, so only
+     * packages that stay loaded across the switch receive it: a {@code
+     * world} package is about to leave with the world and hears its
+     * {@code onUnload} instead of {@code onWorldLeave}.
+     */
+    public void fireSessionHook(LifecycleHook hook) {
+        for (LoadedModule module : loaded()) {
+            if (hook == LifecycleHook.ON_WORLD_LEAVE && module.meta().lifecycle() == ScriptMeta.Lifecycle.WORLD) {
+                continue;
+            }
+            notifyHook(module, hook, null);
+        }
+    }
+
+    /** Loads every discovered, enabled package whose lifecycle matches the phase. */
     public synchronized List<LoadedModule> loadPhase(ScriptMeta.Lifecycle phase) {
         List<LoadedModule> result = new ArrayList<>();
         for (ScriptEntry entry : discover()) {
             String id = entry.id();
-            if (loaded.containsKey(id) || !autoloadFilter.test(id)) {
+            if (loaded.containsKey(id) || !autoloadFilter.test(id) || entry.needsMigration()) {
                 continue;
             }
-            // Pre-filter by declared lifecycle: scripts of other phases are
-            // never loaded, so no phantom startup/subscription side effects.
-            if (entry.manifest().lifecycleOr(entry.category()) != phase) {
+            // Pre-filter by declared lifecycle: packages of other phases are
+            // never loaded, so no phantom registration side effects.
+            if (entry.meta().lifecycle() != phase) {
                 continue;
             }
             try {
@@ -376,16 +597,17 @@ public final class ModuleManager implements AutoCloseable {
     }
 
     /**
-     * Manually loads the script with the given package id regardless of
-     * lifecycle (service start / explicit start). Refuses scripts disabled
-     * in the autoload table; returns empty when no such entry exists.
+     * Manually loads the package with the given package id regardless of
+     * lifecycle (explicit start). Refuses packages disabled in the
+     * activation table and packages that need migration; returns empty when
+     * no such package exists or it did not load.
      */
     public synchronized Optional<LoadedModule> loadById(String id) {
         if (loaded.containsKey(id)) {
             return Optional.of(loaded.get(id));
         }
         if (!autoloadFilter.test(id)) {
-            warn.accept("cannot start '" + id + "': the script is disabled");
+            warn.accept("cannot start '" + id + "': the package is deactivated");
             return Optional.empty();
         }
         Optional<ScriptEntry> entry = discover().stream()
@@ -394,60 +616,16 @@ public final class ModuleManager implements AutoCloseable {
         if (entry.isEmpty()) {
             return Optional.empty();
         }
+        if (entry.get().needsMigration()) {
+            warn.accept("cannot start '" + id + "': the package needs migration");
+            return Optional.empty();
+        }
         try {
             return Optional.of(load(entry.get()));
         } catch (ScriptError e) {
             warn.accept("failed to load " + id + ": " + e.getMessage() + rootCauseText(e));
             notifyLoadError(id, e);
             return Optional.empty();
-        }
-    }
-
-    /**
-     * Rejects declared {@code config.event.on} names that the catalog does
-     * not know, listing the available events in the error.
-     */
-    private void validateEventNames(ScriptEntry entry) throws ScriptError {
-        var event = entry.manifest().configOrEmpty().event();
-        var catalog = eventCatalog;
-        if (event == null || catalog == null) {
-            return;
-        }
-        for (String eventName : event.onOrEmpty()) {
-            if (catalog.descriptor(eventName).isEmpty()) {
-                String available = catalog.all().stream()
-                        .map(d -> d.name())
-                        .collect(java.util.stream.Collectors.joining(", "));
-                throw new ScriptError("'" + entry.id() + "': unknown event '" + eventName
-                        + "' in config.event.on; available events: " + available,
-                        null, entry.entryFile().toString(), null, null);
-            }
-        }
-    }
-
-    /**
-     * Subscribes a freshly loaded event macro to every {@code config.event.on}
-     * entry; each occurrence invokes {@code startup(payload)} on the context
-     * loop (fire-and-forget; async startup returns settle on the loop through
-     * the async primitives). Subscriptions auto-unsubscribe on unload.
-     */
-    private void subscribeManifestEvents(LoadedModule module) {
-        var event = module.entry().manifest().configOrEmpty().event();
-        if (event == null) {
-            return;
-        }
-        for (String eventName : event.onOrEmpty()) {
-            var subscription = runtime.eventBus()
-                    .on(eventName, module.context().loop(), payload ->
-                            module.session().invokeExport(STARTUP_EXPORT, payload)
-                                    .whenComplete((found, error) -> {
-                                        if (error != null) {
-                                            warn.accept("event handler of '"
-                                                    + module.id() + "' failed: "
-                                                    + error.getMessage());
-                                        }
-                                    }));
-            module.track(subscription);
         }
     }
 
@@ -466,28 +644,6 @@ public final class ModuleManager implements AutoCloseable {
         }
         return cause == error ? "" : " | caused by " + cause.getClass().getSimpleName()
                 + ": " + cause.getMessage();
-    }
-
-    /**
-     * Delivers one trigger payload to the {@code startup} export of the
-     * module with the given package id, on its context loop. Returns false
-     * when no such module is loaded; a failing export is reported through
-     * the error sink.
-     */
-    public boolean trigger(String id, Object payload) {
-        LoadedModule module = loaded.get(id);
-        if (module == null) {
-            return false;
-        }
-        if (taskRegistry != null && module.taskId() != 0) {
-            taskRegistry.countTrigger(module.taskId());
-        }
-        module.session().invokeExport(STARTUP_EXPORT, payload).whenComplete((found, error) -> {
-            if (error != null) {
-                warn.accept("startup handler of '" + id + "' failed: " + error.getMessage());
-            }
-        });
-        return true;
     }
 
     /** Unloads one module by package id; no-op when absent. */
@@ -514,24 +670,29 @@ public final class ModuleManager implements AutoCloseable {
         }
     }
 
-    /** Unloads everything and reloads the automatic phases from a fresh discovery. */
-    public synchronized void reloadAll() {
+    /** Unloads every loaded module, whatever its lifecycle (the game is quitting). */
+    public synchronized void unloadAll() {
         for (String id : List.copyOf(loaded.keySet())) {
             unload(id);
         }
+    }
+
+    /** Unloads everything and reloads the automatic phases from a fresh discovery. */
+    public synchronized void reloadAll() {
+        unloadAll();
         runtime.engine().clearModuleCache();
         invalidateDevToolsSession();
         loadPhase(ScriptMeta.Lifecycle.ALWAYS);
         loadPhase(ScriptMeta.Lifecycle.WORLD);
     }
 
-    /** Reloads one module by package id from its current folder. */
+    /** Reloads one package by id from its current folder. */
     public synchronized void reload(String id) {
         Optional<ScriptEntry> entry = discover().stream()
                 .filter(e -> e.id().equals(id))
                 .findFirst();
         if (entry.isEmpty()) {
-            warn.accept("cannot reload unknown module: " + id);
+            warn.accept("cannot reload unknown package: " + id);
             return;
         }
         unload(id);
@@ -545,7 +706,7 @@ public final class ModuleManager implements AutoCloseable {
         }
     }
 
-    /** All currently loaded modules (load order). */
+    /** All currently loaded modules, in package id order. */
     public Collection<LoadedModule> loaded() {
         return List.copyOf(loaded.values());
     }
@@ -565,7 +726,7 @@ public final class ModuleManager implements AutoCloseable {
      * The DevTools console (REPL) session: one persistent engine session on
      * its own {@code devtools} context loop, opened lazily on first use and
      * bound with the full binding surface (a paired editor device already
-     * has the power to write arbitrary macro code through the file API, so
+     * has the power to write arbitrary package code through the file API, so
      * evaluation grants it nothing new). Reloads invalidate it, so freshly
      * reloaded module code is visible to later imports and REPL globals
      * reset with the modules they may reference.
@@ -617,12 +778,10 @@ public final class ModuleManager implements AutoCloseable {
         }
     }
 
-    /** Closes every module. */
+    /** Unloads every module and drops the DevTools session. */
     @Override
     public synchronized void close() {
-        for (String id : List.copyOf(loaded.keySet())) {
-            unload(id);
-        }
+        unloadAll();
         invalidateDevToolsSession();
     }
 
@@ -637,16 +796,16 @@ public final class ModuleManager implements AutoCloseable {
             }
         });
         try {
-            done.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            done.get(5, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException ignored) {
+        } catch (TimeoutException | ExecutionException ignored) {
             // the loop is shutting down or the task failed; attribution ends here
         }
     }
 
     /**
-     * One watch scan: loads newly discovered folders, reloads changed ones,
+     * One watch scan: loads newly discovered packages, reloads changed ones,
      * and unloads deleted ones. Callers drive the cadence (a tick sink or a
      * scheduler); scan state is kept across calls so the first scan only
      * registers what it saw.
@@ -663,12 +822,7 @@ public final class ModuleManager implements AutoCloseable {
                 watchedFolders.put(entry.folder(), fingerprint);
                 if (watchScanInitialized && !loaded.containsKey(id)
                         && autoloadFilter.test(id)) {
-                    try {
-                        load(entry, "autostart");
-                    } catch (ScriptError e) {
-                        warn.accept("failed to load new script " + id + ": " + e.getMessage());
-                        notifyLoadError(id, e);
-                    }
+                    loadNew(entry, "autostart");
                 }
             } else if (!known.equals(fingerprint)) {
                 watchedFolders.put(entry.folder(), fingerprint);
@@ -677,13 +831,9 @@ public final class ModuleManager implements AutoCloseable {
                     reload(id);
                 } else if (autoloadFilter.test(id)) {
                     // The folder was known but not loadable before (e.g. the
-                    // manifest was just fixed); pick it up now.
-                    try {
-                        load(entry, "autostart");
-                    } catch (ScriptError e) {
-                        warn.accept("failed to load " + id + ": " + e.getMessage());
-                        notifyLoadError(id, e);
-                    }
+                    // manifest was just fixed, or a legacy package was just
+                    // migrated); pick it up now.
+                    loadNew(entry, "autostart");
                 }
             }
         }
@@ -695,12 +845,44 @@ public final class ModuleManager implements AutoCloseable {
                         unload(id);
                     }
                 }
+                forgetRemoved(folder, folder.getParent() == null ? "" : folder.getFileName().toString());
                 for (Consumer<Path> listener : folderRemovedListeners) {
                     listener.accept(folder);
                 }
             }
         }
         watchScanInitialized = true;
+    }
+
+    /** Loads a package the scan picked up; a legacy package waits for its migration. */
+    private void loadNew(ScriptEntry entry, String startedBy) {
+        String id = entry.id();
+        if (entry.needsMigration()) {
+            return;
+        }
+        try {
+            load(entry, startedBy);
+        } catch (ScriptError e) {
+            warn.accept("failed to load " + id + ": " + e.getMessage());
+            notifyLoadError(id, e);
+        }
+    }
+
+    /** A package folder that vanished takes its recorded version with it. */
+    private void forgetRemoved(Path folder, String folderName) {
+        VersionTable table = versionTable;
+        if (table == null) {
+            return;
+        }
+        for (ScriptEntry entry : lastEntries) {
+            if (entry.folder().equals(folder)) {
+                table.forget(entry.id());
+            }
+        }
+        if (MacroManifest.isValidPackageId(folderName)) {
+            table.forget(folderName);
+        }
+        loadCompat.remove(folderName);
     }
 
     /** Notifies the folder-change listeners with the files that differ. */
@@ -729,7 +911,7 @@ public final class ModuleManager implements AutoCloseable {
     }
 
     /**
-     * A change signature of one script folder: every entry's (files and
+     * A change signature of one package folder: every entry's (files and
      * directories) relative path (forward slashes) and modification time,
      * so edits, additions, renames, deletions, and empty-directory changes
      * inside the folder all register.

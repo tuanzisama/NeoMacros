@@ -213,7 +213,8 @@ class BaselineScenariosTest {
 
             ScriptConsoleEvent boot = events.poll(5, TimeUnit.SECONDS);
             assertTrue(boot != null, "the top-level console event is missing");
-            assertEquals("logger", boot.macro(), "the macro id is the manifest name");
+            // The label is the package id (two authors may share a bare name).
+            assertEquals("e2e.logger", boot.macro(), "the macro label is the package id");
             assertEquals("index.js", boot.file());
             assertEquals(1, boot.line());
             assertEquals("log", boot.level());
@@ -223,7 +224,7 @@ class BaselineScenariosTest {
             ScriptConsoleEvent started = events.poll(5, TimeUnit.SECONDS);
             assertTrue(started != null && "warn".equals(started.level()),
                     "event was: " + started);
-            assertEquals("logger", started.macro());
+            assertEquals("e2e.logger", started.macro());
             assertEquals("index.js", started.file());
         } finally {
             ScriptConsole.removeDispatcher(dispatcher);

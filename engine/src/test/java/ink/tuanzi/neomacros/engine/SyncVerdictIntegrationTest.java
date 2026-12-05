@@ -86,7 +86,6 @@ class SyncVerdictIntegrationTest {
                 "  if (e.kind === 'chest') { e.cancel(); }",
                 "});",
                 "neo.chat.log('INV-READY');",
-                "export function startup() {}",
                 ""));
 
         assertTrue(chatLines.contains("log:INV-READY"), "chat lines were: " + chatLines);
@@ -120,7 +119,6 @@ class SyncVerdictIntegrationTest {
                 "  if (e.text.plain === 'cancel-me') { e.cancel(); }",
                 "});",
                 "neo.chat.log('SYNC-READY');",
-                "export function startup() {}",
                 ""));
 
         assertTrue(chatLines.contains("log:SYNC-READY"), "chat lines were: " + chatLines);
@@ -155,7 +153,6 @@ class SyncVerdictIntegrationTest {
                 "  e.text = 'final';",
                 "}, { priority: neo.EventPriority.HIGHEST });",
                 "neo.chat.log('CHAIN-READY');",
-                "export function startup() {}",
                 ""));
 
         assertTrue(chatLines.contains("log:CHAIN-READY"), "chat lines were: " + chatLines);
@@ -173,7 +170,6 @@ class SyncVerdictIntegrationTest {
                 "  e.text = 'nope';",
                 "}, { priority: neo.EventPriority.MONITOR });",
                 "neo.chat.log('MONITOR-READY');",
-                "export function startup() {}",
                 ""));
 
         assertTrue(chatLines.contains("log:MONITOR-READY"), "chat lines were: " + chatLines);
@@ -200,7 +196,6 @@ class SyncVerdictIntegrationTest {
                 "      + ':' + isState + ':' + isDisplay + ':' + same + ':' + names",
                 "      + ':' + e.direction + ':' + e.type);",
                 "});",
-                "export function startup() {}",
                 ""));
 
         bus.publish("input:keyPress",
@@ -230,7 +225,6 @@ class SyncVerdictIntegrationTest {
                 "neo.events.onSync('chat:title', (e) => {",
                 "  try { e.kind = 'redirect'; } catch (err) { neo.chat.log('GUARD:' + (err.message || err)); }",
                 "});",
-                "export function startup() {}",
                 ""));
 
         assertTrue(chatLines.stream().anyMatch(l -> l.startsWith("log:ERR:")
@@ -248,11 +242,16 @@ class SyncVerdictIntegrationTest {
                 scriptsDir, m -> { });
         String slug = ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator.slug(name);
         String pkgId = "test." + slug;
-        Path folder = scriptsDir.resolve("event").resolve(pkgId);
+        Path folder = scriptsDir.resolve(pkgId);
         Files.createDirectories(folder);
-        Files.writeString(folder.resolve("neomacro.yml"),
-                "package_id: " + pkgId + "\nname: " + slug + "\nversion: 1.0.0\nauthor: test\n"
-                        + "config:\n  event:\n    on: [tick]\n");
+        Files.writeString(folder.resolve("neomacro.json"), String.join("\n",
+                "{",
+                "  \"package_id\": \"" + pkgId + "\",",
+                "  \"name\": \"" + slug + "\",",
+                "  \"version\": \"1.0.0\",",
+                "  \"author\": \"test\"",
+                "}",
+                ""));
         Files.writeString(folder.resolve("index.js"), source);
         var entry = manager.discover().stream()
                 .filter(e -> e.id().equals(pkgId))

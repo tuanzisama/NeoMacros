@@ -47,8 +47,21 @@ public final class GraalJsEngine implements ScriptEngine {
     /** MIME type marking a source as an ES module. */
     private static final String MODULE_MIME = "application/javascript+module";
 
+    /** Shipped loop timeout: the maximum time a session operation may occupy the context loop. */
+    public static final long DEFAULT_LOOP_TIMEOUT_SECONDS = 30;
+
     /** Maximum time a session operation may occupy the context loop. */
-    private static final long LOOP_TIMEOUT_SECONDS = 30;
+    private final long loopTimeoutSeconds;
+
+    /** Creates the engine with the shipped loop timeout (30 seconds). */
+    public GraalJsEngine() {
+        this(DEFAULT_LOOP_TIMEOUT_SECONDS);
+    }
+
+    /** Creates the engine with an explicit loop timeout in seconds (tests shorten it). */
+    public GraalJsEngine(long loopTimeoutSeconds) {
+        this.loopTimeoutSeconds = loopTimeoutSeconds;
+    }
 
     /**
      * Engine glue evaluated once per session on the loop thread: the async
@@ -67,6 +80,11 @@ public final class GraalJsEngine implements ScriptEngine {
                         hostFn(args, resolve, reject);
                     });
                 };
+            };
+            // Module namespace probe: a missing export reads as undefined,
+            // so presence needs an own-property check.
+            globalThis.__neoHasExport = function (ns, name) {
+                return ns != null && Object.prototype.hasOwnProperty.call(ns, name);
             };
             globalThis.__neoNewError = function (message) {
                 return new Error(message);
@@ -496,10 +514,6 @@ public final class GraalJsEngine implements ScriptEngine {
     private final List<GraalJsSession> sessions = new CopyOnWriteArrayList<>();
     private volatile boolean closed;
 
-    /** Creates the engine. */
-    public GraalJsEngine() {
-    }
-
     @Override
     public EngineSession openSession(ScriptContext context, Path moduleRoot) throws ScriptError {
         if (closed) {
@@ -629,7 +643,7 @@ public final class GraalJsEngine implements ScriptEngine {
                 return null;
             });
             try {
-                settled.get(LOOP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                settled.get(loopTimeoutSeconds, TimeUnit.SECONDS);
             } catch (ExecutionException e) {
                 Throwable cause = e.getCause();
                 if (cause instanceof ScriptError scriptError) {
@@ -637,8 +651,10 @@ public final class GraalJsEngine implements ScriptEngine {
                 }
                 throw new ScriptError("module import failed: " + moduleName, cause);
             } catch (TimeoutException e) {
-                throw new ScriptError("module import did not settle within " + LOOP_TIMEOUT_SECONDS + "s: "
-                        + moduleName, e);
+                throw new ScriptError("module import did not settle within " + loopTimeoutSeconds + "s: "
+                        + sourceFile + "\n  top-level await never finished — do not await an endless loop"
+                        + " at the module top level;\n  use neo.thread.every(...), start it without"
+                        + " await, or put it in onLoad(...)", e);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new ScriptError("interrupted while importing module: " + moduleName, e);
@@ -707,7 +723,7 @@ public final class GraalJsEngine implements ScriptEngine {
                 }
             });
             try {
-                return done.get(LOOP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                return done.get(loopTimeoutSeconds, TimeUnit.SECONDS);
             } catch (ExecutionException e) {
                 Throwable cause = e.getCause();
                 if (cause instanceof ScriptError scriptError) {
@@ -716,7 +732,7 @@ public final class GraalJsEngine implements ScriptEngine {
                 throw new ScriptError(cause.getMessage(), cause);
             } catch (TimeoutException e) {
                 throw new EvalTimeoutError("the expression did not settle within "
-                        + LOOP_TIMEOUT_SECONDS + "s");
+                        + loopTimeoutSeconds + "s");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new ScriptError("interrupted while waiting on the context loop", e);
@@ -1068,40 +1084,50 @@ public final class GraalJsEngine implements ScriptEngine {
         }
 
         @Override
-        public java.util.Optional<Runnable> readExportedFunction(String exportName) throws ScriptError {
+        public ScriptEngine.ExportKind exportKind(String exportName) throws ScriptError {
             return onLoop(() -> {
-                if (lastNamespace == null) {
-                    return java.util.Optional.<Runnable>empty();
+                if (lastNamespace == null
+                        || !glue.getMember("__neoHasExport").execute(lastNamespace, exportName).asBoolean()) {
+                    return ScriptEngine.ExportKind.MISSING;
                 }
-                Value v = lastNamespace.getMember(exportName);
-                if (v == null || v.isNull() || !v.canExecute()) {
-                    return java.util.Optional.<Runnable>empty();
-                }
-                // HostAccess.NONE forbids functional-interface mapping, so the
-                // handle re-enters the context loop and executes the guest value.
-                return java.util.Optional.of(() -> onLoop(() -> {
-                    v.execute();
-                    return null;
-                }));
+                Value member = lastNamespace.getMember(exportName);
+                return member != null && member.canExecute()
+                        ? ScriptEngine.ExportKind.FUNCTION : ScriptEngine.ExportKind.VALUE;
             });
         }
 
         @Override
-        public java.util.concurrent.CompletableFuture<Boolean> invokeExport(String exportName, Object payload) {
+        public java.util.concurrent.CompletableFuture<Boolean> invokeExportAwait(
+                String exportName, Object... args) {
             var done = new java.util.concurrent.CompletableFuture<Boolean>();
             owner.loop().execute(() -> {
                 try {
-                    if (lastNamespace == null) {
+                    Value fn = lastNamespace == null ? null : lastNamespace.getMember(exportName);
+                    if (fn == null || fn.isNull() || !fn.canExecute()) {
                         done.complete(false);
                         return;
                     }
-                    Value v = lastNamespace.getMember(exportName);
-                    if (v == null || v.isNull() || !v.canExecute()) {
-                        done.complete(false);
+                    Value[] callArgs = new Value[args == null ? 0 : args.length];
+                    for (int i = 0; i < callArgs.length; i++) {
+                        callArgs[i] = args[i] == null ? undefinedValue() : asGuestValue(args[i]);
+                    }
+                    Value result = fn.execute(callArgs);
+                    if (!isPromiseLike(result)) {
+                        done.complete(true);
                         return;
                     }
-                    v.execute(payload == null ? undefinedValue() : asGuestValue(payload));
-                    done.complete(true);
+                    result.getMember("then").execute(
+                            executable(arguments -> {
+                                done.complete(true);
+                                return null;
+                            }),
+                            executable(arguments -> {
+                                done.completeExceptionally(arguments.length > 0
+                                        ? rejection(arguments[0])
+                                        : new ScriptError("lifecycle hook '" + exportName
+                                                + "' rejected without a reason"));
+                                return null;
+                            }));
                 } catch (PolyglotException e) {
                     done.completeExceptionally(translate("script", e));
                 } catch (Throwable t) {
@@ -1109,6 +1135,14 @@ public final class GraalJsEngine implements ScriptEngine {
                 }
             });
             return done;
+        }
+
+        /** A guest rejection reason as a script error (loop thread). */
+        private ScriptError rejection(Value reason) {
+            if (reason == null || reason.isNull()) {
+                return new ScriptError("rejected without a reason");
+            }
+            return new ScriptError(guestMessage(reason));
         }
 
         @Override
@@ -1141,7 +1175,7 @@ public final class GraalJsEngine implements ScriptEngine {
                 }
             });
             try {
-                return done.get(LOOP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                return done.get(loopTimeoutSeconds, TimeUnit.SECONDS);
             } catch (ExecutionException e) {
                 Throwable cause = e.getCause();
                 if (cause instanceof ScriptError scriptError) {
@@ -1149,7 +1183,7 @@ public final class GraalJsEngine implements ScriptEngine {
                 }
                 throw new ScriptError(cause.getMessage(), cause);
             } catch (TimeoutException e) {
-                throw new ScriptError("context loop did not settle within " + LOOP_TIMEOUT_SECONDS + "s");
+                throw new ScriptError("context loop did not settle within " + loopTimeoutSeconds + "s");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new ScriptError("interrupted while waiting on the context loop", e);

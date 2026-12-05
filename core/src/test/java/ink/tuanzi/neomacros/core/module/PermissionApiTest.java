@@ -5,9 +5,7 @@ import ink.tuanzi.neomacros.core.api.bindgen.LoadTracker;
 import ink.tuanzi.neomacros.core.api.bindgen.PermissionView;
 import ink.tuanzi.neomacros.core.api.bindgen.PermissionViewResolver;
 import ink.tuanzi.neomacros.core.api.bindgen.PermissionError;
-import ink.tuanzi.neomacros.core.module.manifest.MacroConfig;
 import ink.tuanzi.neomacros.core.module.manifest.MacroManifest;
-import ink.tuanzi.neomacros.core.module.manifest.ScriptCategory;
 import ink.tuanzi.neomacros.core.config.ConfigManager;
 import ink.tuanzi.neomacros.core.config.CoreOptions;
 import ink.tuanzi.neomacros.core.security.PermissionRequests;
@@ -57,9 +55,9 @@ class PermissionApiTest {
     /** A loaded-module stand-in: manifest declarations, live view, content hash. */
     private LoadedModule owner(List<String> declared, PermissionView view, String hash) {
         MacroManifest manifest = new MacroManifest("a.perm_script", "perm_script", "1", "a", "", "", "", "", "",
-                declared, MacroConfig.EMPTY, ScriptCategory.SERVICES);
-        ScriptEntry entry = new ScriptEntry(ScriptCategory.SERVICES, Path.of("folder"),
-                manifest, Path.of("folder", "index.js"));
+                java.util.Map.of(), ScriptMeta.Lifecycle.ALWAYS, java.util.Map.of(),
+                java.util.Map.of(), MacroManifest.Engines.EMPTY, declared, java.util.List.of());
+        ScriptEntry entry = new ScriptEntry(Path.of("folder"), manifest, null, Path.of("folder", "index.js"));
         LoadedModule module = new LoadedModule(entry, entry.entryFile(), null);
         module.permissions(new PermissionViewResolver.ResolvedPermissions(view, hash));
         return module;

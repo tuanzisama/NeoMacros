@@ -1,0 +1,9 @@
+{
+  "package_id": "example.hello_key",
+  "name": "hello_key",
+  "version": "3.0.0",
+  "author": "example",
+  "description": "prints a chat line when J is pressed (key binding example)",
+  "license": "MIT",
+  "lifecycle": "world"
+}

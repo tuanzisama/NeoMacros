@@ -49,6 +49,7 @@ import ink.tuanzi.neomacros.core.event.def.player.PlayerSpawnEvent;
 import ink.tuanzi.neomacros.core.event.def.tick.TickEvent;
 import ink.tuanzi.neomacros.core.event.def.world.WorldDimensionChangeEvent;
 import ink.tuanzi.neomacros.core.event.def.world.WorldTimeEvent;
+import ink.tuanzi.neomacros.core.module.LifecycleHook;
 import ink.tuanzi.neomacros.core.module.ModuleManager;
 import ink.tuanzi.neomacros.core.module.ScriptMeta;
 import ink.tuanzi.neomacros.core.thread.TickClock;
@@ -179,19 +180,25 @@ public final class PortEventWiring {
         // Quit stays synchronous even with a module runner: the process is
         // exiting, and a background unload could be cut off before storage
         // flushes. The one-off pause is invisible here.
+        // Every loaded package receives onUnload at quit, whatever its lifecycle.
         adapter.lifecycle().onGameQuit(() -> {
             bus.publish("game:quit", new GameQuitEvent());
-            modules.unloadPhase(ScriptMeta.Lifecycle.ALWAYS);
+            modules.unloadAll();
             ScriptApiEnvironment.closeStorages();
         });
+        // Session hooks reach only the packages that stay loaded across the
+        // switch, so they fire before the world phase loads and before it
+        // unloads; world packages get onLoad and onUnload instead.
         adapter.lifecycle().onWorldJoin(() ->
                 phase(moduleRunner, () -> {
+                    modules.fireSessionHook(LifecycleHook.ON_WORLD_JOIN);
                     modules.loadPhase(ScriptMeta.Lifecycle.WORLD);
                     bus.publish("world:join", new WorldJoinEvent(
                             ScriptApiEnvironment.adapter().client().serverInfo()
                                     .map(info -> info.address()).orElse(null)));
                 }));
         adapter.lifecycle().onWorldLeave(() -> {
+            modules.fireSessionHook(LifecycleHook.ON_WORLD_LEAVE);
             tracker.emitLeave();
             bus.publish("world:leave", new WorldLeaveEvent());
             phase(moduleRunner, () -> modules.unloadPhase(ScriptMeta.Lifecycle.WORLD));

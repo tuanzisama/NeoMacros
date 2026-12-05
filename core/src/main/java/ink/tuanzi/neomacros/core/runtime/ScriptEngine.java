@@ -16,6 +16,16 @@ import java.util.concurrent.Executor;
  */
 public interface ScriptEngine extends AutoCloseable {
 
+    /** The shape of one export of the last imported module. */
+    enum ExportKind {
+        /** No such export. */
+        MISSING,
+        /** An exported function. */
+        FUNCTION,
+        /** An exported value that is not callable. */
+        VALUE
+    }
+
     /**
      * Opens an execution session for one script context. {@code moduleRoot}
      * is the script folder the session's module files must stay inside: the
@@ -54,22 +64,31 @@ public interface ScriptEngine extends AutoCloseable {
         }
 
         /**
-         * Reads one function-valued export of the last imported module as a
-         * runnable handle, invoked on the context loop. Engines that cannot
-         * adapt functions return empty.
+         * What the last imported module exports under one name. Reserved-name
+         * checks care about presence whatever the type; lifecycle hooks must
+         * be functions, so a present non-function is told apart from an
+         * absent export.
          */
-        default java.util.Optional<Runnable> readExportedFunction(String exportName) throws ScriptError {
-            return java.util.Optional.empty();
+        default ExportKind exportKind(String exportName) throws ScriptError {
+            return ExportKind.MISSING;
+        }
+
+        /** Whether the last imported module exports a member with this name, whatever its value. */
+        default boolean hasExport(String exportName) throws ScriptError {
+            return exportKind(exportName) != ExportKind.MISSING;
         }
 
         /**
          * Invokes one function-valued export of the last imported module with
-         * a single payload argument, queued onto the context loop without
-         * blocking the caller. Completes with false when the module does not
-         * export an executable member of that name; completes exceptionally
-         * when the invocation throws.
+         * the given arguments, and settles once the call and the promise it
+         * returned (if any) have settled. Completes with false when the
+         * module does not export an executable member of that name; completes
+         * exceptionally with {@link ScriptError} when the call throws or the
+         * promise rejects. The future itself never times out: the caller
+         * bounds the wait.
          */
-        default java.util.concurrent.CompletableFuture<Boolean> invokeExport(String exportName, Object payload) {
+        default java.util.concurrent.CompletableFuture<Boolean> invokeExportAwait(
+                String exportName, Object... args) {
             return java.util.concurrent.CompletableFuture.completedFuture(false);
         }
 

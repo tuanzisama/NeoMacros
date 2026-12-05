@@ -62,9 +62,12 @@ public final class ControlTools {
     private McpTool listModules() {
         JsonObject schema = objectSchema(new JsonObject());
         return new McpTool("list_modules",
-                "Every discovered script: identity, category, lifecycle, enabled state,"
-                        + " running state, key binding, triggers, declared permissions,"
-                        + " and the current load error.",
+                "Every discovered package: identity, lifecycle, enabled state,"
+                        + " running state, compat with the package model (a package that"
+                        + " predates it needs migration and is never loaded), what it"
+                        + " registered (key bindings, event subscriptions, commands,"
+                        + " lifecycle hooks), declared permissions, and the current"
+                        + " load error.",
                 "control", schema, args -> game.call(() -> {
                     var snapshot = backend.snapshot();
                     Map<String, Object> out = new LinkedHashMap<>();

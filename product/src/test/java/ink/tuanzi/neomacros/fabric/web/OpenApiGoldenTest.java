@@ -87,6 +87,26 @@ class OpenApiGoldenTest {
             }
 
             @Override
+            public ink.tuanzi.neomacros.fabric.web.v1.RuntimePackage runtimePackage(String id) {
+                return null;
+            }
+
+            @Override
+            public ink.tuanzi.neomacros.fabric.web.v1.KeybindsResponse keybinds() {
+                return null;
+            }
+
+            @Override
+            public ink.tuanzi.neomacros.fabric.web.v1.MigrationPlan migrationPlan(String id) {
+                return null;
+            }
+
+            @Override
+            public ink.tuanzi.neomacros.fabric.web.v1.MigrationResult applyMigration(String id) {
+                return null;
+            }
+
+            @Override
             public ink.tuanzi.neomacros.fabric.web.v1.TasksResponse tasks() {
                 return null;
             }
@@ -132,13 +152,7 @@ class OpenApiGoldenTest {
 
             @Override
             public ink.tuanzi.neomacros.fabric.web.v1.MacroView createMacro(
-                    String category, String author, String name, String description) {
-                return null;
-            }
-
-            @Override
-            public ink.tuanzi.neomacros.fabric.web.v1.MacroView moveMacro(
-                    String from, String to) {
+                    String author, String name, String description, String lifecycle) {
                 return null;
             }
 

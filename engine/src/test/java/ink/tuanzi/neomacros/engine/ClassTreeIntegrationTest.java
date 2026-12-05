@@ -182,8 +182,8 @@ class ClassTreeIntegrationTest {
     }
 
     private static final String SPECIES_SCRIPT = String.join("\n",
-            "export function startup() {",
-            "  neo.chat.log('SPECIES-STARTUP');",
+            "export function onLoad() {",
+            "  neo.chat.log('SPECIES-ONLOAD');",
             "}",
             "",
             "const arrow = new neo.ArrowEntity(",
@@ -209,8 +209,8 @@ class ClassTreeIntegrationTest {
             "");
 
     private static final String SCRIPT = String.join("\n",
-            "export function startup() {",
-            "  neo.chat.log('TREE-STARTUP');",
+            "export function onLoad() {",
+            "  neo.chat.log('TREE-ONLOAD');",
             "}",
             "",
             "const leaf = neo.tree.leaf();",
@@ -250,11 +250,16 @@ class ClassTreeIntegrationTest {
             ModuleManager manager, String name, String source) throws Exception {
         String slug = ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator.slug(name);
         String pkgId = "test." + slug;
-        Path folder = scriptsDir.resolve("event").resolve(pkgId);
+        Path folder = scriptsDir.resolve(pkgId);
         Files.createDirectories(folder);
-        Files.writeString(folder.resolve("neomacro.yml"),
-                "package_id: " + pkgId + "\nname: " + slug + "\nversion: 1.0.0\nauthor: test\n"
-                        + "config:\n  event:\n    on: [tick]\n");
+        Files.writeString(folder.resolve("neomacro.json"), String.join("\n",
+                "{",
+                "  \"package_id\": \"" + pkgId + "\",",
+                "  \"name\": \"" + slug + "\",",
+                "  \"version\": \"1.0.0\",",
+                "  \"author\": \"test\"",
+                "}",
+                ""));
         Files.writeString(folder.resolve("index.js"), source);
         return manager.discover().stream()
                 .filter(e -> e.id().equals(pkgId))

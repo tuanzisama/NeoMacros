@@ -9,17 +9,31 @@ import ink.tuanzi.neomacros.core.runtime.ScriptEngine;
 import ink.tuanzi.neomacros.core.runtime.ScriptError;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.EnumSet;
 import java.util.List;
-import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 
 /**
- * One loaded script module: its discovery entry, execution context, engine
- * session, dispose hook, and every subscription or release hook it acquired
- * while loading or running. Unloading runs the dispose hook (when present)
- * and tears down all tracked resources in registration order.
+ * One loaded package: its discovery entry, execution context, engine
+ * session, the lifecycle hooks its entry exports, and every subscription or
+ * release hook it acquired while loading or running.
+ *
+ * <p>Unloading runs the {@code onUnload} hook first — while the package can
+ * still use everything it registered — then tears down the tracked
+ * resources, then closes the context.</p>
  */
 public final class LoadedModule implements AutoCloseable {
+
+    /** Shipped bound on {@code onUnload}; an overrunning hook only delays the unload. */
+    public static final Duration DEFAULT_UNLOAD_TIMEOUT = Duration.ofSeconds(5);
 
     private final ScriptEntry entry;
     private final Path source;
@@ -30,8 +44,14 @@ public final class LoadedModule implements AutoCloseable {
     private volatile String contentHash;
     private final List<Subscription> subscriptions = new ArrayList<>();
     private final List<Runnable> releaseHooks = new ArrayList<>();
-    private volatile Runnable disposeHook;
+    private volatile Set<LifecycleHook> hooks = EnumSet.noneOf(LifecycleHook.class);
     private volatile long taskId;
+    /** The bindKey names this module claimed; a name may be bound once per package. */
+    private final Set<String> keybindings = ConcurrentHashMap.newKeySet();
+    /** The client command names this module registered, for the runtime registry. */
+    private final Set<String> commands = ConcurrentHashMap.newKeySet();
+    private volatile Duration unloadTimeout = DEFAULT_UNLOAD_TIMEOUT;
+    private volatile Consumer<Throwable> unloadErrorSink = error -> { };
 
     LoadedModule(ScriptEntry entry, Path source, ScriptContext context) {
         this.entry = entry;
@@ -75,7 +95,7 @@ public final class LoadedModule implements AutoCloseable {
         return entry.id();
     }
 
-    /** The module manifest. */
+    /** The module manifest metadata. */
     public ScriptMeta meta() {
         return meta;
     }
@@ -93,6 +113,36 @@ public final class LoadedModule implements AutoCloseable {
     /** The engine session running this module. */
     ScriptEngine.EngineSession session() {
         return session;
+    }
+
+    /** Whether the context is already closed (an unloaded module). */
+    public boolean isClosed() {
+        return context.isClosed();
+    }
+
+    /** Installs the lifecycle hooks the entry exports (loading step). */
+    void hooks(Collection<LifecycleHook> exported) {
+        this.hooks = EnumSet.copyOf(exported);
+    }
+
+    /** The lifecycle hooks the entry exports. */
+    public Set<LifecycleHook> hooks() {
+        return EnumSet.copyOf(hooks);
+    }
+
+    /** Whether the entry exports the given lifecycle hook. */
+    public boolean hasHook(LifecycleHook hook) {
+        return hooks.contains(hook);
+    }
+
+    /** Bounds how long {@code onUnload} may take before the unload moves on. */
+    void unloadTimeout(Duration timeout) {
+        this.unloadTimeout = timeout;
+    }
+
+    /** Where an {@code onUnload} failure is reported (it never blocks the unload). */
+    void unloadErrorSink(Consumer<Throwable> sink) {
+        this.unloadErrorSink = sink;
     }
 
     /**
@@ -120,19 +170,44 @@ public final class LoadedModule implements AutoCloseable {
         subscriptions.add(subscription);
     }
 
+    /** Claims one {@code bindKey} name for this module; false when it already bound that name. */
+    public boolean claimKeybinding(String name) {
+        return keybindings.add(name);
+    }
+
+    /** Gives a {@code bindKey} name back (its subscription was cancelled). */
+    public void releaseKeybinding(String name) {
+        keybindings.remove(name);
+    }
+
     /** Registers a release hook invoked at unload (command/HUD/keybind teardown). */
     public void onRelease(Runnable hook) {
         releaseHooks.add(hook);
     }
 
-    /** Sets the module's dispose hook (the {@code dispose} export). */
-    public void disposeHook(Runnable hook) {
-        this.disposeHook = hook;
+    /** The {@code bindKey} names this module bound in its current run. */
+    public Set<String> keybindings() {
+        return Set.copyOf(keybindings);
     }
 
-    /** The dispose hook, when the module exported one. */
-    public Optional<Runnable> disposeHook() {
-        return Optional.ofNullable(disposeHook);
+    /** The client command names this module registered (the runtime registry's list). */
+    public Set<String> commands() {
+        return Set.copyOf(commands);
+    }
+
+    /** Notes one client command this module registered. */
+    public void trackCommand(String name) {
+        commands.add(name);
+    }
+
+    /** Forgets one client command this module unregistered. */
+    public void forgetCommand(String name) {
+        commands.remove(name);
+    }
+
+    /** The event subscriptions this module still holds (the runtime registry's list). */
+    public List<Subscription> eventSubscriptions() {
+        return subscriptions.stream().filter(Subscription::isActive).toList();
     }
 
     /** The task-manager id of this activation; 0 when no task registry is wired. */
@@ -146,14 +221,16 @@ public final class LoadedModule implements AutoCloseable {
     }
 
     /**
-     * Unloads: runs release hooks and the dispose hook on the context loop,
-     * unsubscribes everything, then closes the context. Idempotent.
+     * Unloads: runs {@code onUnload} (bounded), then the release hooks on
+     * the context loop, unsubscribes everything, then closes the context.
+     * Idempotent.
      */
     @Override
     public void close() {
         if (context.isClosed()) {
             return;
         }
+        runUnloadHook();
         var done = new java.util.concurrent.CompletableFuture<Void>();
         context.loop().execute(() -> {
             try {
@@ -165,27 +242,21 @@ public final class LoadedModule implements AutoCloseable {
                     }
                 }
                 releaseHooks.clear();
-                Runnable hook = disposeHook;
-                if (hook != null) {
-                    try {
-                        hook.run();
-                    } catch (Throwable t) {
-                        // dispose failures must not block context close
-                    }
-                }
             } finally {
                 done.complete(null);
             }
         });
         try {
-            done.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            done.get(5, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException ignored) {
+        } catch (TimeoutException | ExecutionException ignored) {
             // teardown proceeds even when the loop is stuck
         }
         subscriptions.forEach(Subscription::unsubscribe);
         subscriptions.clear();
+        keybindings.clear();
+        commands.clear();
         context.close();
         // Release the engine session too: without this the polyglot context
         // (and its heap) would stay reachable in the engine until shutdown.
@@ -197,5 +268,51 @@ public final class LoadedModule implements AutoCloseable {
                 // unload must not fail because the engine session is already gone
             }
         }
+    }
+
+    /**
+     * {@code onUnload} runs before anything the package registered is torn
+     * down. A failure or a timeout is reported and the unload continues.
+     * Called from the context loop itself it fires without waiting.
+     */
+    private void runUnloadHook() {
+        ScriptEngine.EngineSession current = session;
+        if (!hooks.contains(LifecycleHook.ON_UNLOAD) || current == null) {
+            return;
+        }
+        var settled = current.invokeExportAwait(LifecycleHook.ON_UNLOAD.export());
+        if (context.loop().isOnLoop()) {
+            settled.exceptionally(error -> {
+                unloadErrorSink.accept(unloadFailure(error));
+                return null;
+            });
+            return;
+        }
+        try {
+            settled.get(unloadTimeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            unloadErrorSink.accept(unloadTimeoutError());
+        } catch (ExecutionException e) {
+            unloadErrorSink.accept(unloadFailure(e.getCause()));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private ScriptError unloadTimeoutError() {
+        return new ScriptError("lifecycle hook 'onUnload' of '" + id() + "' did not settle within "
+                + describe(unloadTimeout) + "; unloading anyway", null, source.toString(),
+                null, null, ScriptError.HOOK_FAILED);
+    }
+
+    /** A timeout in the unit a reader expects: seconds, or milliseconds below one second. */
+    static String describe(Duration timeout) {
+        return timeout.toSeconds() > 0 ? timeout.toSeconds() + "s" : timeout.toMillis() + "ms";
+    }
+
+    private ScriptError unloadFailure(Throwable cause) {
+        return new ScriptError("lifecycle hook 'onUnload' of '" + id() + "' failed: "
+                + (cause == null ? "unknown error" : cause.getMessage()), cause, source.toString(),
+                null, null, ScriptError.HOOK_FAILED);
     }
 }

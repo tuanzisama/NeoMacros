@@ -86,16 +86,35 @@ public final class CoreOptions implements ConfigSection {
         trust = value;
     }
 
-    /** Script enable/disable state keyed by package id (management panel store). */
-    @Option(description = "Script enable state by package id")
+    /**
+     * The activation table's state, keyed by package id: {@code false} means
+     * the host never loads the package on its own. Absent means active.
+     */
+    @Option(description = "Package activation state by package id")
     public Map<String, Boolean> autoload = Map.of();
 
     /**
-     * Central key binding table keyed by package id; the value is a vanilla
-     * key name, or the empty string for an explicit unbind that must survive
-     * restarts. Absent ids fall back to the manifest's {@code key} field.
+     * Why a package is off ({@code user} / {@code dependency}), keyed by
+     * package id; only meaningful while the package is deactivated.
      */
-    @Option(description = "Key binding overrides by package id")
+    @Option(description = "Deactivation reasons by package id (user / dependency)")
+    public Map<String, String> deactivatedBy = Map.of();
+
+    /**
+     * The manifest version each package last loaded with, keyed by package
+     * id. It drives the {@code onInstall} / {@code onUpdate} gates: a
+     * missing record is a first install, a different one an update.
+     */
+    @Option(description = "Last loaded manifest version by package id")
+    public Map<String, String> packageVersions = Map.of();
+
+    /**
+     * The pre-0.9 key binding overrides, keyed by package id. Nothing reads
+     * or writes it any more (package keys live in the keybind registry and
+     * the player's choice in vanilla's own options); entries are dropped as
+     * packages migrate.
+     */
+    @Option(description = "Pre-0.9 key binding overrides by package id (unused)")
     public Map<String, String> keybinds = Map.of();
 
     /**

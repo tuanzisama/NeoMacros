@@ -33,11 +33,10 @@ public final class InstalledScriptStore {
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
-    /** Persisted provenance record for one marketplace-installed macro. */
+    /** Persisted provenance record for one marketplace-installed package. */
     public record InstalledRecord(
             String packageId,
             String name,
-            String category,
             String sourceId,
             String sourceUrl,
             String installedVersion,
@@ -77,20 +76,6 @@ public final class InstalledScriptStore {
         }
         save();
         return true;
-    }
-
-    /** Keeps category in sync when a user moves an installed macro across categories. */
-    public synchronized void updateCategory(String packageId, String newCategory) {
-        InstalledRecord existing = records.get(packageId);
-        if (existing == null || existing.category().equals(newCategory)) {
-            return;
-        }
-        records.put(packageId, new InstalledRecord(
-                existing.packageId(), existing.name(), newCategory,
-                existing.sourceId(), existing.sourceUrl(), existing.installedVersion(),
-                existing.installedAt(), existing.updatedAt(), existing.archiveSha256(),
-                existing.fileHashes(), existing.directUrl()));
-        save();
     }
 
     /**
@@ -161,7 +146,7 @@ public final class InstalledScriptStore {
                 JsonObject obj = el.getAsJsonObject();
                 String packageId = obj.get("packageId").getAsString();
                 String name = obj.get("name").getAsString();
-                String category = obj.get("category").getAsString();
+                // (A "category" key in files written before 0.9 is ignored.)
                 String sourceId = obj.get("sourceId").getAsString();
                 String sourceUrl = obj.has("sourceUrl") && !obj.get("sourceUrl").isJsonNull()
                         ? obj.get("sourceUrl").getAsString() : "";
@@ -181,7 +166,7 @@ public final class InstalledScriptStore {
                     }
                 }
                 records.put(packageId, new InstalledRecord(
-                        packageId, name, category, sourceId, sourceUrl, version,
+                        packageId, name, sourceId, sourceUrl, version,
                         installedAt, updatedAt, archiveSha,
                         Collections.unmodifiableMap(hashes), directUrl));
             } catch (RuntimeException e) {
@@ -200,7 +185,6 @@ public final class InstalledScriptStore {
             JsonObject obj = new JsonObject();
             obj.addProperty("packageId", r.packageId());
             obj.addProperty("name", r.name());
-            obj.addProperty("category", r.category());
             obj.addProperty("sourceId", r.sourceId());
             obj.addProperty("sourceUrl", r.sourceUrl());
             obj.addProperty("installedVersion", r.installedVersion());

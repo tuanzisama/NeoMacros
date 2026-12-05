@@ -70,33 +70,45 @@ public final class E2ERuntime implements AutoCloseable {
                 StorageApi.class, ink.tuanzi.neomacros.core.api.PerformanceApi.class,
                 TestBridge.class, WorldApi.class, EntityApi.class, PlayerApi.class,
                 ink.tuanzi.neomacros.core.api.java.JavaApi.class,
-                ink.tuanzi.neomacros.core.api.client.ClientApi.class));
+                ink.tuanzi.neomacros.core.api.client.ClientApi.class,
+                ink.tuanzi.neomacros.core.api.PackageApi.class));
         // The input module rides the stub port so the injection and read
-        // faces (press/release/set/movement, pressedKeys, movementState) are
-        // script-visible in this harness (G-028B).
+        // faces (press/release/set/movement, pressedKeys, movementState) and
+        // the package key bindings (bindKey) are script-visible in this
+        // harness (G-028B, §4.3). The registry is not persisted here.
         var inputPort = adapter.inputPort();
         registry.registerInstance(new ink.tuanzi.neomacros.core.api.InputApi(
                 new ink.tuanzi.neomacros.core.api.InputApi.InputBridge() {
                     @Override
-                    public Object registerKeybind(String keyName,
-                            java.util.function.Consumer<Integer> sink) {
-                        return inputPort.registerKeybind(keyName, sink);
+                    public void ensureKeyMapping(String translationKey, String key) {
+                        inputPort.ensureKeyMapping(translationKey, key);
                     }
 
                     @Override
-                    public Object registerKeyPress(String keyName, Runnable sink) {
-                        inputPort.registerKeyPress(keyName, sink);
-                        return keyName;
+                    public String currentKey(String translationKey) {
+                        return inputPort.currentKey(translationKey);
+                    }
+
+                    @Override
+                    public void rebindKeyMapping(String translationKey, String key) {
+                        inputPort.rebindKeyMapping(translationKey, key);
+                    }
+
+                    @Override
+                    public void attachKeyHandler(String translationKey,
+                                                 java.util.function.Consumer<ink.tuanzi.neomacros.port.model.KeyPress> handler,
+                                                 String on, List<String> modifiers) {
+                        inputPort.attachKeyHandler(translationKey, handler, on, modifiers);
+                    }
+
+                    @Override
+                    public void releaseKeyHandler(String translationKey) {
+                        inputPort.releaseKeyHandler(translationKey);
                     }
 
                     @Override
                     public void onScroll(java.util.function.DoubleConsumer sink) {
                         inputPort.onScroll(sink::accept);
-                    }
-
-                    @Override
-                    public void unregister(Object handle) {
-                        inputPort.unregister(handle);
                     }
 
                     @Override

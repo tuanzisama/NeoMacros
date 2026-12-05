@@ -202,11 +202,13 @@ public final class ApiV1 {
     }
 
     @NmPost("/api/v1/macros/{id+}/{action}")
-    @NmApi(tag = "macros", summary = "Run one macro lifecycle action (enable, disable,"
+    @NmApi(tag = "macros", summary = "Run one package lifecycle action (enable, disable,"
             + " start, stop, reload)")
     @NmError(status = 404, code = "not_found", desc = "Unknown macro or action")
-    @NmError(status = 409, code = "conflict",
-            desc = "The action conflicts with the macro's current state")
+    @NmError(status = 409, code = "conflict | needs_migration",
+            desc = "conflict: the action conflicts with the macro's current state."
+                    + " needs_migration: enable, start, or reload on a package that"
+                    + " predates the package model (migrate it first)")
     @NmError(status = 504, code = "game_thread_timeout",
             desc = "The game main thread did not answer within 5 seconds")
     public MacroView macroAction(
@@ -215,6 +217,26 @@ public final class ApiV1 {
             @NmParam("action") @NmDesc("One of enable, disable, start, stop, reload")
             String action) {
         return game.call(() -> backend.macroAction(id, action));
+    }
+
+    @NmGet("/api/v1/runtime/packages/{id+}")
+    @NmApi(tag = "runtime", summary = "What one package registered right now (exported"
+            + " lifecycle hooks, key bindings, event subscriptions, client commands,"
+            + " declared dependencies)")
+    @NmError(status = 404, code = "not_found", desc = "Unknown macro")
+    @NmError(status = 504, code = "game_thread_timeout",
+            desc = "The game main thread did not answer within 5 seconds")
+    public RuntimePackage runtimePackage(
+            @NmParam(value = "id", multi = true)
+            @NmDesc("The macro id (the package id, e.g. author.name)") String id) {
+        return game.call(() -> backend.runtimePackage(id));
+    }
+
+    @NmGet("/api/v1/keybinds")
+    @NmApi(tag = "runtime", summary = "The keybind registry: every key binding packages"
+            + " registered with neo.input.bindKey")
+    public KeybindsResponse keybinds() {
+        return backend.keybinds();
     }
 
     @NmGet("/api/v1/tasks")
@@ -269,32 +291,47 @@ public final class ApiV1 {
     }
 
     @NmPost("/api/v1/macros")
-    @NmApi(tag = "macros", summary = "Create a macro scaffold (manifest + entry template)")
+    @NmApi(tag = "macros", summary = "Create a package scaffold (a neomacro.json manifest"
+            + " and an entry template with the onLoad / onUnload hooks)")
     @NmError(status = 409, code = "conflict",
-            desc = "A macro with this package_id already exists (the bare name may repeat across authors)")
+            desc = "A package with this package_id already exists (the bare name may repeat across authors)")
     @NmError(status = 422, code = "invalid_request",
-            desc = "The category, author, or name is invalid")
+            desc = "The lifecycle, author, or name is invalid")
     @NmError(status = 504, code = "game_thread_timeout",
             desc = "The game main thread did not answer within 5 seconds")
     public MacroView createMacro(@NmBody CreateMacroRequest request) {
         return game.call(() -> backend.createMacro(
-                request.category(), request.author(), request.name(), request.description()));
+                request.author(), request.name(), request.description(), request.lifecycle()));
     }
 
-    @NmPost("/api/v1/macros/move")
-    @NmApi(tag = "macros", summary = "Move one macro folder to another category (identity"
-            + " and persisted state follow the manifest name)")
+    @NmGet("/api/v1/macros/{id+}/migration")
+    @NmApi(tag = "macros", summary = "The migration plan of a package that predates the"
+            + " package model (nothing is written)")
     @NmError(status = 404, code = "not_found", desc = "Unknown macro")
-    @NmError(status = 409, code = "conflict", desc = "A folder with this name exists in the target category")
-    @NmError(status = 422, code = "invalid_request", desc = "The target is not a valid category")
+    @NmError(status = 409, code = "migration_not_needed", desc = "The package is already current")
     @NmError(status = 504, code = "game_thread_timeout",
             desc = "The game main thread did not answer within 5 seconds")
-    public MacroView moveMacro(@NmBody MoveMacroRequest request) {
-        if (request.from() == null || request.from().isBlank()
-                || request.to() == null || request.to().isBlank()) {
-            throw ApiError.unprocessable("the move request needs from and to");
-        }
-        return game.call(() -> backend.moveMacro(request.from(), request.to()));
+    public MigrationPlan migrationPlan(
+            @NmParam(value = "id", multi = true)
+            @NmDesc("The macro id (the package id, e.g. author.name)") String id) {
+        return game.call(() -> backend.migrationPlan(id));
+    }
+
+    @NmPost("/api/v1/macros/{id+}/migration")
+    @NmApi(tag = "macros", summary = "Apply the migration plan: back up the originals"
+            + " outside the macros root, write the plan, and return the package")
+    @NmError(status = 404, code = "not_found", desc = "Unknown macro")
+    @NmError(status = 409, code = "migration_not_needed | migration_not_applicable",
+            desc = "migration_not_needed: the package is already current."
+                    + " migration_not_applicable: the plan cannot be applied (startup not"
+                    + " found or ambiguous, or an old key registration the migration"
+                    + " cannot rewrite)")
+    @NmError(status = 504, code = "game_thread_timeout",
+            desc = "The game main thread did not answer within 5 seconds")
+    public MigrationResult applyMigration(
+            @NmParam(value = "id", multi = true)
+            @NmDesc("The macro id (the package id, e.g. author.name)") String id) {
+        return game.call(() -> backend.applyMigration(id));
     }
 
     @NmDelete("/api/v1/macros/{id+}")

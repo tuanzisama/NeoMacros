@@ -5,7 +5,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import ink.tuanzi.neomacros.core.module.manifest.MacroManifest;
-import ink.tuanzi.neomacros.core.module.manifest.ScriptCategory;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -62,7 +61,12 @@ public final class MarketplaceIndex {
             List<PreviewFile> previewFiles) {
     }
 
-    /** One script listing in a marketplace source; {@code id} is the canonical {@code package_id}. */
+    /**
+     * One script listing in a marketplace source; {@code id} is the canonical
+     * {@code package_id}. {@code category} is the source's own free-form label
+     * (empty when absent): packages have no category any more, so the value is
+     * passed through for display and never validated.
+     */
     public record ScriptItem(
             String id,
             String title,
@@ -217,12 +221,7 @@ public final class MarketplaceIndex {
             warn(warn, "skipping marketplace script with invalid package id '" + id + "'");
             return null;
         }
-        String categoryRaw = stringOr(obj, "category", "").toLowerCase(Locale.ROOT);
-        ScriptCategory category = ScriptCategory.fromDirName(categoryRaw);
-        if (category == null) {
-            warn(warn, "skipping marketplace script '" + id + "' with invalid category '" + categoryRaw + "'");
-            return null;
-        }
+        String category = stringOr(obj, "category", "").toLowerCase(Locale.ROOT);
         String author = stringOr(obj, "author", id.substring(0, id.indexOf('.')));
         String title = stringOr(obj, "title", id.substring(id.indexOf('.') + 1));
         String summary = stringOr(obj, "summary", "");
@@ -263,7 +262,7 @@ public final class MarketplaceIndex {
             updatedAt = versions.get(0).releasedAt();
         }
         return new ScriptItem(
-                id, title, summary, author, category.dirName(), tags, license,
+                id, title, summary, author, category, tags, license,
                 homepage, supportURL, icon, readmeUrl, readme, downloads, rating,
                 updatedAt, latest, List.copyOf(versions));
     }

@@ -34,9 +34,9 @@ class BlockChunkScenariosTest {
     @TempDir
     Path dir;
 
-    /** Writes one flat event-type script folder (manifest + index.js). */
+    /** Writes one package folder (manifest + index.js) that declares the java capability. */
     private static void fixture(Path scriptsDir, String name, String source) throws Exception {
-    ScriptFixtures.write(scriptsDir, name, source, "permissions: [java]");
+    ScriptFixtures.write(scriptsDir, name, source, "\"permissions\": [\"java\"]");
     }
 
     /** Polls the bridge until the scenario report lands or the deadline passes. */

@@ -164,30 +164,98 @@ public final class StubAdapter implements NeomacrosAdapter {
             return keyPressSink != null && Boolean.TRUE.equals(keyPressSink.apply(edge));
         }
 
-        @Override
-        public Object registerKeybind(String keyName, java.util.function.Consumer<Integer> sink) {
-            throw new UnsupportedPortFeature("input");
+        /** One attached package key binding: its edge, its modifiers, and the handler. */
+        record AttachedHandler(String on, List<String> modifiers,
+                               java.util.function.Consumer<ink.tuanzi.neomacros.port.model.KeyPress> handler) {
+        }
+
+        /** Package key mappings: translation key ({@code neomacros.key.<id>.<name>}) to the bound key. */
+        private final java.util.LinkedHashMap<String, String> mappings = new java.util.LinkedHashMap<>();
+        /** The attached handlers, by translation key. */
+        private final java.util.Map<String, AttachedHandler> handlers = new java.util.concurrent.ConcurrentHashMap<>();
+        /** Ordered registration log ({@code mapping:}/{@code attach:}/{@code release:}) for assertions. */
+        private final List<String> keybindings = new CopyOnWriteArrayList<>();
+
+        /** The ordered package key binding log, for scenario assertions. */
+        public List<String> keybindings() {
+            return List.copyOf(keybindings);
+        }
+
+        /** The key bound to one package mapping, or null when the mapping is unknown. */
+        public String boundKey(String translationKey) {
+            return mappings.get(translationKey);
+        }
+
+        /**
+         * Simulates the vanilla side pressing one package key binding (a
+         * click, or the raw edge it was attached with). The handler runs on
+         * the loop, as it does in production on the game thread; a binding
+         * attached to another edge, or whose modifiers are not all held,
+         * stays silent.
+         */
+        public void fireBinding(String translationKey, String event) {
+            AttachedHandler attached = handlers.get(translationKey);
+            if (attached == null || !attached.on().equals(event)) {
+                return;
+            }
+            List<String> held = heldModifiers();
+            if (!held.containsAll(attached.modifiers())) {
+                return;
+            }
+            String key = mappings.get(translationKey);
+            var press = new ink.tuanzi.neomacros.port.model.KeyPress(event, key,
+                    key == null ? 0 : key.hashCode(), 1, held);
+            loopDispatcher.accept(() -> attached.handler().accept(press));
+        }
+
+        /** The modifiers currently held, from the key states set through {@link #injectKey}. */
+        private List<String> heldModifiers() {
+            List<String> held = new ArrayList<>();
+            if (down("key.keyboard.left.control") || down("key.keyboard.right.control")) {
+                held.add("ctrl");
+            }
+            if (down("key.keyboard.left.shift") || down("key.keyboard.right.shift")) {
+                held.add("shift");
+            }
+            if (down("key.keyboard.left.alt") || down("key.keyboard.right.alt")) {
+                held.add("alt");
+            }
+            return held;
+        }
+
+        private boolean down(String keyName) {
+            return Boolean.TRUE.equals(keyStates.get(keyName));
         }
 
         @Override
-        public void registerKeyPress(String keyName, Runnable sink) {
-            throw new UnsupportedPortFeature("input");
+        public void ensureKeyMapping(String translationKey, String key) {
+            keybindings.add("mapping:" + translationKey + "=" + key);
+            mappings.putIfAbsent(translationKey, key);
         }
 
         @Override
-        public void unregister(Object handle) {
-            throw new UnsupportedPortFeature("input");
+        public String currentKey(String translationKey) {
+            return mappings.get(translationKey);
         }
 
         @Override
-        public void registerScriptBinding(String scriptName, String keyName,
-                java.util.function.Consumer<Integer> sink) {
-            throw new UnsupportedPortFeature("input");
+        public void rebindKeyMapping(String translationKey, String key) {
+            keybindings.add("remap:" + translationKey + "=" + key);
+            mappings.put(translationKey, key);
         }
 
         @Override
-        public void unregisterScriptBinding(String scriptName) {
-            throw new UnsupportedPortFeature("input");
+        public void attachKeyHandler(String translationKey,
+                                     java.util.function.Consumer<ink.tuanzi.neomacros.port.model.KeyPress> handler,
+                                     String on, List<String> modifiers) {
+            keybindings.add("attach:" + translationKey + ":" + on + ":" + modifiers);
+            handlers.put(translationKey, new AttachedHandler(on, List.copyOf(modifiers), handler));
+        }
+
+        @Override
+        public void releaseKeyHandler(String translationKey) {
+            keybindings.add("release:" + translationKey);
+            handlers.remove(translationKey);
         }
 
         @Override

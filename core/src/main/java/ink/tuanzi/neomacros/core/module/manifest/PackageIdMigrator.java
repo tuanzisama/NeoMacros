@@ -289,9 +289,13 @@ public final class PackageIdMigrator {
         return PRETTY_GSON.toJson(out) + "\n";
     }
 
+    /** Manifest files in the order a folder without {@code package_id} is read: the pre-0.9 YAML first. */
+    private static final List<String> MANIFEST_ORDER = List.of(
+            ManifestParser.LEGACY_FILE_NAME, ManifestParser.FILE_NAME);
+
     /** The highest-priority manifest file in {@code folder}, or null when none exists. */
     static Path locatePrimaryManifest(Path folder) {
-        for (String candidate : ManifestParser.PRIORITY) {
+        for (String candidate : MANIFEST_ORDER) {
             Path file = folder.resolve(candidate);
             if (Files.isRegularFile(file)) {
                 return file;

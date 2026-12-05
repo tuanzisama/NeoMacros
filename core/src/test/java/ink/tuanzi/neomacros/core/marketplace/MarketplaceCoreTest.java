@@ -1,6 +1,7 @@
 package ink.tuanzi.neomacros.core.marketplace;
 
-import ink.tuanzi.neomacros.core.module.manifest.ScriptCategory;
+import ink.tuanzi.neomacros.core.module.PackageCompat;
+import ink.tuanzi.neomacros.core.module.ScriptMeta;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -26,6 +27,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class MarketplaceCoreTest {
 
     private static final String VALID_SHA = "a".repeat(64);
+
+    /** The minimal current manifest of {@code a.b}. */
+    private static final String MANIFEST =
+            "{\"package_id\": \"a.b\", \"name\": \"b\", \"version\": \"1.0.0\", \"author\": \"a\"}";
+
+    private static byte[] utf8(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
+    }
 
     @Test
     void indexParsesSchemaV1ResolvesRelativeUrlsAndSkipsBadEntries() {
@@ -73,7 +82,7 @@ class MarketplaceCoreTest {
                           "sha256": "%s",
                           "size": 2048,
                           "previewFiles": [
-                            {"path": "neomacro.yml", "url": "src/tuanzi.coord_hud/1.1.0/neomacro.yml"}
+                            {"path": "neomacro.json", "url": "src/tuanzi.coord_hud/1.1.0/neomacro.json"}
                           ]
                         }
                       ]
@@ -84,8 +93,8 @@ class MarketplaceCoreTest {
                       "versions": [{"version": "1.0.0", "downloadUrl": "x.tar.gz"}]
                     },
                     {
-                      "id": "tuanzi.bad_cat",
-                      "category": "unknown",
+                      "id": "tuanzi.free_form",
+                      "category": "Whatever The Source Likes",
                       "versions": [{"version": "1.0.0", "downloadUrl": "x.tar.gz"}]
                     }
                   ]
@@ -105,11 +114,15 @@ class MarketplaceCoreTest {
         assertEquals("https://neomacros.tuanzi.ink/marketplace/api/scripts/{id}",
                 index.capabilities().scriptEndpoint());
 
-        assertEquals(1, index.scripts().size());
-        assertEquals(2, warnings.size());
+        // Only the malformed id is skipped; a source's own category label is
+        // passed through for display, never validated.
+        assertEquals(2, index.scripts().size());
+        assertEquals(1, warnings.size());
+        assertTrue(warnings.get(0).contains("Bad-Id"), warnings.get(0));
 
         var script = index.scripts().get(0);
         assertEquals("tuanzi.coord_hud", script.id());
+        assertEquals("services", script.category());
         assertEquals("1.1.0", script.latestVersion());
         assertEquals(List.of("hud", "utility"), script.tags());
         assertEquals("https://neomacros.tuanzi.ink/marketplace/src/tuanzi.coord_hud/1.1.0/README.md",
@@ -118,8 +131,12 @@ class MarketplaceCoreTest {
                 script.resolveVersion(null).downloadUrl());
         assertEquals(List.of("net"), script.resolveVersion("1.1.0").permissions());
         assertEquals(VALID_SHA, script.resolveVersion("1.0.0").sha256());
-        assertEquals("https://neomacros.tuanzi.ink/marketplace/src/tuanzi.coord_hud/1.1.0/neomacro.yml",
+        assertEquals("https://neomacros.tuanzi.ink/marketplace/src/tuanzi.coord_hud/1.1.0/neomacro.json",
                 script.resolveVersion("1.1.0").previewFiles().get(0).url());
+        assertEquals("whatever the source likes", index.scripts().get(1).category());
+        assertEquals("", MarketplaceIndex.parse("{\"schema\": 1, \"scripts\": [{\"id\": \"a.b\","
+                + "\"versions\": [{\"version\": \"1.0.0\", \"downloadUrl\": \"https://a.test/x.tar.gz\"}]}]}",
+                "https://a.test/i.json", null).scripts().get(0).category(), "absent = empty");
     }
 
     @Test
@@ -148,91 +165,172 @@ class MarketplaceCoreTest {
     @Test
     void tarGzExtractsFlatAndWrappedPackagesWithPaxLongPaths(@TempDir Path temp) throws Exception {
         String longSubPath = "tuanzi.coord_hud/lib/" + "nested_module_segment_".repeat(5) + "helper.mjs";
+        byte[] manifest = utf8("{\"package_id\": \"tuanzi.coord_hud\", \"name\": \"coord_hud\","
+                + "\"version\": \"1.0.0\", \"author\": \"tuanzi\", \"lifecycle\": \"always\"}");
         Map<String, byte[]> files = new LinkedHashMap<>();
-        files.put("tuanzi.coord_hud/neomacro.yml", """
-                package_id: tuanzi.coord_hud
-                name: coord_hud
-                version: 1.0.0
-                author: tuanzi
-                config:
-                  service:
-                    lifecycle: always
-                """.getBytes(StandardCharsets.UTF_8));
-        files.put("tuanzi.coord_hud/index.js", "export function startup() {}\n".getBytes(StandardCharsets.UTF_8));
-        files.put(longSubPath, "export const x = 1;\n".getBytes(StandardCharsets.UTF_8));
+        files.put("tuanzi.coord_hud/neomacro.json", manifest);
+        files.put("tuanzi.coord_hud/index.js", utf8("export function onLoad() {}\n"));
+        files.put(longSubPath, utf8("export const x = 1;\n"));
         files.put("tuanzi.coord_hud/assets/icon.png", new byte[]{(byte) 0x89, 'P', 'N', 'G'});
 
         byte[] archive = TarGzPackageExtractor.createTarGz(files);
-        var pkg = TarGzPackageExtractor.inspect(archive, null, "tuanzi.coord_hud",
-                10 * 1024 * 1024L, 200, null);
+        var pkg = TarGzPackageExtractor.inspect(archive, "tuanzi.coord_hud", 10 * 1024 * 1024L, 200, null);
 
         assertEquals("tuanzi.coord_hud", pkg.manifest().packageId());
-        assertEquals(ScriptCategory.SERVICES, pkg.category());
-        assertTrue(pkg.files().containsKey("neomacro.yml"));
+        assertEquals(ScriptMeta.Lifecycle.ALWAYS, pkg.manifest().lifecycleOrDefault());
+        assertEquals(PackageCompat.OK, pkg.compat());
+        assertFalse(pkg.needsMigration());
+        assertTrue(pkg.files().containsKey("neomacro.json"));
         assertTrue(pkg.files().containsKey("index.js"));
         String expectedLong = longSubPath.substring("tuanzi.coord_hud/".length());
         assertTrue(pkg.files().containsKey(expectedLong));
         assertTrue(pkg.files().containsKey("assets/icon.png"));
         assertFalse(TarGzPackageExtractor.isTextFile("assets/icon.png"));
         assertTrue(TarGzPackageExtractor.isTextFile("index.js"));
-        assertEquals(TarGzPackageExtractor.sha256Hex("export function startup() {}\n".getBytes(StandardCharsets.UTF_8)),
+        // Installing rewrites nothing: the hashes cover the bytes as packed.
+        assertEquals(TarGzPackageExtractor.sha256Hex(manifest), pkg.fileHashes().get("neomacro.json"));
+        assertEquals(TarGzPackageExtractor.sha256Hex(utf8("export function onLoad() {}\n")),
                 pkg.fileHashes().get("index.js"));
 
         Path out = temp.resolve("extracted");
         TarGzPackageExtractor.extractToDirectory(pkg, out);
         assertTrue(Files.isRegularFile(out.resolve(expectedLong)));
+        assertArrayEquals(manifest, Files.readAllBytes(out.resolve("neomacro.json")));
+    }
+
+    private static void assertArrayEquals(byte[] expected, byte[] actual) {
+        assertTrue(java.util.Arrays.equals(expected, actual), "bytes differ");
+    }
+
+    @Test
+    void aLegacyPackageInstallsAsItIsAndIsFlaggedForMigration() throws Exception {
+        String yaml = "package_id: tuanzi.quick_kit\nname: quick_kit\nversion: 1.0.0\nauthor: tuanzi\n"
+                + "config:\n  keypress:\n    key_code: key.keyboard.x\n    on: keydown\n    modifiers: [alt]\n";
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        files.put("neomacro.yml", utf8(yaml));
+        files.put("index.js", utf8("export function startup() {}\n"));
+        var pkg = TarGzPackageExtractor.inspect(TarGzPackageExtractor.createTarGz(files),
+                "tuanzi.quick_kit", 1024 * 1024, 50, null);
+
+        assertEquals(PackageCompat.LEGACY_MANIFEST, pkg.compat());
+        assertTrue(pkg.needsMigration());
+        assertEquals("1.0.0", pkg.manifest().version());
+        assertEquals("", pkg.manifest().main());
+        // No byte is touched: the migration is the user's decision, with a diff.
+        assertEquals(yaml, new String(pkg.files().get("neomacro.yml"), StandardCharsets.UTF_8));
+        assertFalse(pkg.files().containsKey("neomacro.json"), "no manifest is invented for the package");
+
+        // The old behavior fields inside a JSON manifest count as legacy too.
+        Map<String, byte[]> jsonLegacy = Map.of("neomacro.json", utf8(
+                "{\"package_id\": \"a.b\", \"name\": \"b\", \"version\": \"1.0.0\", \"author\": \"a\","
+                        + " \"config\": {\"event\": {\"on\": [\"tick\"]}}}"), "index.js", utf8("// old\n"));
+        assertEquals(PackageCompat.LEGACY_MANIFEST, TarGzPackageExtractor
+                .inspect(TarGzPackageExtractor.createTarGz(jsonLegacy), null, 1024 * 1024, 50, null).compat());
+    }
+
+    @Test
+    void theEntryIsTheDeclaredMainOrTheIndex() throws Exception {
+        // B29: a declared main wins over a coexisting index.js and must exist.
+        String withMain = "{\"package_id\": \"a.b\", \"name\": \"b\", \"version\": \"1.0.0\","
+                + " \"author\": \"a\", \"main\": \"src/entry.js\"}";
+        var pkg = TarGzPackageExtractor.inspect(TarGzPackageExtractor.createTarGz(Map.of(
+                "neomacro.json", utf8(withMain), "index.js", utf8("// not the entry\n"),
+                "src/entry.js", utf8("// the entry\n"))), "a.b", 1024 * 1024, 50, null);
+        assertEquals("src/entry.js", pkg.manifest().main());
+        assertEquals(PackageCompat.OK, pkg.compat());
+
+        IllegalArgumentException missing = assertThrows(IllegalArgumentException.class,
+                () -> TarGzPackageExtractor.inspect(TarGzPackageExtractor.createTarGz(Map.of(
+                        "neomacro.json", utf8(withMain), "index.js", utf8("// not the entry\n"))),
+                        "a.b", 1024 * 1024, 50, null));
+        assertEquals("package is missing entry file (index.js or manifest main)", missing.getMessage());
+
+        // Without a main, the entry is index.js; no entry at all is rejected.
+        IllegalArgumentException none = assertThrows(IllegalArgumentException.class,
+                () -> TarGzPackageExtractor.inspect(TarGzPackageExtractor.createTarGz(Map.of(
+                        "neomacro.json", utf8(MANIFEST), "lib.js", utf8("// a library\n"))),
+                        "a.b", 1024 * 1024, 50, null));
+        assertEquals("package is missing entry file (index.js or manifest main)", none.getMessage());
     }
 
     @Test
     void tarGzRejectsSymlinksTraversalDisallowedExtensionsBombsAndIdMismatch() throws Exception {
         // 1. Disallowed extension (.jar)
         byte[] withJar = TarGzPackageExtractor.createTarGz(Map.of(
-                "neomacro.yml", "package_id: a.b\nname: b\nversion: 1.0.0\nauthor: a\n".getBytes(StandardCharsets.UTF_8),
-                "index.js", "export function startup() {}\n".getBytes(StandardCharsets.UTF_8),
+                "neomacro.json", utf8(MANIFEST),
+                "index.js", utf8("export function onLoad() {}\n"),
                 "payload.jar", new byte[]{1, 2, 3}));
         assertThrows(IllegalArgumentException.class,
-                () -> TarGzPackageExtractor.inspect(withJar, ScriptCategory.SERVICES, "a.b", 1024 * 1024, 50, null));
+                () -> TarGzPackageExtractor.inspect(withJar, "a.b", 1024 * 1024, 50, null));
 
         // 2. Tar-Slip path traversal
         byte[] traversal = TarGzPackageExtractor.createTarGz(Map.of(
-                "neomacro.yml", "package_id: a.b\nname: b\nversion: 1.0.0\nauthor: a\n".getBytes(StandardCharsets.UTF_8),
-                "../escape.js", "evil".getBytes(StandardCharsets.UTF_8)));
+                "neomacro.json", utf8(MANIFEST),
+                "../escape.js", utf8("evil")));
         assertThrows(IllegalArgumentException.class,
-                () -> TarGzPackageExtractor.inspect(traversal, ScriptCategory.SERVICES, "a.b", 1024 * 1024, 50, null));
+                () -> TarGzPackageExtractor.inspect(traversal, "a.b", 1024 * 1024, 50, null));
 
         // 3. Expected package_id mismatch
         byte[] mismatch = TarGzPackageExtractor.createTarGz(Map.of(
-                "neomacro.yml", "package_id: a.other\nname: other\nversion: 1.0.0\nauthor: a\n".getBytes(StandardCharsets.UTF_8),
-                "index.js", "export function startup() {}\n".getBytes(StandardCharsets.UTF_8)));
+                "neomacro.json", utf8("{\"package_id\": \"a.other\", \"name\": \"other\","
+                        + "\"version\": \"1.0.0\", \"author\": \"a\"}"),
+                "index.js", utf8("export function onLoad() {}\n")));
         IllegalArgumentException idErr = assertThrows(IllegalArgumentException.class,
-                () -> TarGzPackageExtractor.inspect(mismatch, ScriptCategory.SERVICES, "a.expected", 1024 * 1024, 50, null));
+                () -> TarGzPackageExtractor.inspect(mismatch, "a.expected", 1024 * 1024, 50, null));
         assertTrue(idErr.getMessage().contains("does not match expected"), idErr.getMessage());
 
         // 4. Symlink entry rejected
         byte[] withSymlink = craftRawTarGzWithType("link.js", (byte) '2', new byte[0]);
         IllegalArgumentException symErr = assertThrows(IllegalArgumentException.class,
-                () -> TarGzPackageExtractor.inspect(withSymlink, ScriptCategory.SERVICES, null, 1024 * 1024, 50, null));
+                () -> TarGzPackageExtractor.inspect(withSymlink, null, 1024 * 1024, 50, null));
         assertTrue(symErr.getMessage().contains("symlinks"), symErr.getMessage());
 
         // 5. Decompressed size cap (gzip bomb defense)
-        byte[] bigText = "a".repeat(20_000).getBytes(StandardCharsets.UTF_8);
+        byte[] bigText = utf8("a".repeat(20_000));
         byte[] bomb = TarGzPackageExtractor.createTarGz(Map.of(
-                "neomacro.yml", "package_id: a.b\nname: b\nversion: 1.0.0\nauthor: a\n".getBytes(StandardCharsets.UTF_8),
+                "neomacro.json", utf8(MANIFEST),
                 "index.js", bigText));
         assertTrue(bomb.length < 4096, "compressed size is small");
         assertThrows(IllegalArgumentException.class,
-                () -> TarGzPackageExtractor.inspect(bomb, ScriptCategory.SERVICES, "a.b", 4096, 50, null));
+                () -> TarGzPackageExtractor.inspect(bomb, "a.b", 4096, 50, null));
 
         // 6. Entry count cap
         Map<String, byte[]> many = new LinkedHashMap<>();
-        many.put("neomacro.yml", "package_id: a.b\nname: b\nversion: 1.0.0\nauthor: a\n".getBytes(StandardCharsets.UTF_8));
-        many.put("index.js", "export function startup() {}\n".getBytes(StandardCharsets.UTF_8));
+        many.put("neomacro.json", utf8(MANIFEST));
+        many.put("index.js", utf8("export function onLoad() {}\n"));
         for (int i = 0; i < 15; i++) {
-            many.put("f" + i + ".js", "export {};\n".getBytes(StandardCharsets.UTF_8));
+            many.put("f" + i + ".js", utf8("export {};\n"));
         }
         byte[] manyTar = TarGzPackageExtractor.createTarGz(many);
         assertThrows(IllegalArgumentException.class,
-                () -> TarGzPackageExtractor.inspect(manyTar, ScriptCategory.SERVICES, "a.b", 1024 * 1024, 10, null));
+                () -> TarGzPackageExtractor.inspect(manyTar, "a.b", 1024 * 1024, 10, null));
+    }
+
+    @Test
+    void aBrokenManifestIsRejectedBeforeAnythingTouchesDisk() throws Exception {
+        // A syntax error is not a legacy package: it is an invalid package.
+        byte[] commented = TarGzPackageExtractor.createTarGz(Map.of(
+                "neomacro.json", utf8("{\n  // a note\n  \"package_id\": \"a.b\"\n}\n"),
+                "index.js", utf8("export function onLoad() {}\n")));
+        IllegalArgumentException syntax = assertThrows(IllegalArgumentException.class,
+                () -> TarGzPackageExtractor.inspect(commented, null, 1024 * 1024, 50, null));
+        assertEquals("invalid package manifest: neomacro.json:2:3: unexpected '/'"
+                + " (comments are not allowed in the manifest)", syntax.getMessage());
+
+        // Neither is a field that does not validate.
+        byte[] badRange = TarGzPackageExtractor.createTarGz(Map.of(
+                "neomacro.json", utf8("{\"package_id\": \"a.b\", \"name\": \"b\", \"version\": \"1.0.0\","
+                        + " \"author\": \"a\", \"dependencies\": {\"x.y\": \"abc\"}}"),
+                "index.js", utf8("export function onLoad() {}\n")));
+        IllegalArgumentException range = assertThrows(IllegalArgumentException.class,
+                () -> TarGzPackageExtractor.inspect(badRange, null, 1024 * 1024, 50, null));
+        assertTrue(range.getMessage().contains("'x.y': 'abc' is not a valid range"), range.getMessage());
+
+        // No manifest at all.
+        IllegalArgumentException none = assertThrows(IllegalArgumentException.class,
+                () -> TarGzPackageExtractor.inspect(TarGzPackageExtractor.createTarGz(Map.of(
+                        "index.js", utf8("export function onLoad() {}\n"))), null, 1024 * 1024, 50, null));
+        assertEquals("package is missing neomacro.json at its root", none.getMessage());
     }
 
     @Test
@@ -240,16 +338,14 @@ class MarketplaceCoreTest {
         String longPath = "lib/" + "gnu_long_segment_".repeat(7) + "util.js";
         ByteArrayOutputStream gzOut = new ByteArrayOutputStream();
         try (GZIPOutputStream gzip = new GZIPOutputStream(gzOut)) {
-            writeRawTarEntry(gzip, "neomacro.yml", (byte) '0',
-                    "package_id: a.gnu_test\nname: gnu_test\nversion: 1.0.0\nauthor: a\nconfig:\n  event:\n    on: [tick]\n"
-                            .getBytes(StandardCharsets.UTF_8));
-            writeRawTarEntry(gzip, "index.js", (byte) '0', "export function startup() {}\n".getBytes(StandardCharsets.UTF_8));
+            writeRawTarEntry(gzip, "neomacro.json", (byte) '0', utf8(MANIFEST));
+            writeRawTarEntry(gzip, "index.js", (byte) '0', utf8("export function onLoad() {}\n"));
             writeRawTarEntry(gzip, "././@LongLink", (byte) 'L', (longPath + "\0").getBytes(StandardCharsets.UTF_8));
-            writeRawTarEntry(gzip, "truncated", (byte) '0', "export const v = 42;\n".getBytes(StandardCharsets.UTF_8));
+            writeRawTarEntry(gzip, "truncated", (byte) '0', utf8("export const v = 42;\n"));
             gzip.write(new byte[1024]);
         }
-        var pkg = TarGzPackageExtractor.inspect(gzOut.toByteArray(), null, null, 1024 * 1024, 50, null);
-        assertEquals(ScriptCategory.EVENT, pkg.category());
+        var pkg = TarGzPackageExtractor.inspect(gzOut.toByteArray(), null, 1024 * 1024, 50, null);
+        assertEquals(PackageCompat.OK, pkg.compat());
         assertNotNull(pkg.files().get(longPath));
     }
 

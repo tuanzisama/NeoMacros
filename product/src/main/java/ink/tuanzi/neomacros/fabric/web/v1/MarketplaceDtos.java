@@ -170,7 +170,6 @@ public final class MarketplaceDtos {
             String packageId,
             String name,
             String macroId,
-            String category,
             String sourceId,
             String sourceName,
             String installedVersion,

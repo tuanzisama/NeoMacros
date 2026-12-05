@@ -133,9 +133,8 @@ public final class MemoryCenter implements AutoCloseable {
             if (bytes < 0) {
                 continue;
             }
-            String category = module.entry().category().dirName();
-            scripts.add(new ScriptMemory(module.taskId(), module.meta().name(),
-                    category, bytes, now));
+            // The package id labels the row: two authors may share a bare name.
+            scripts.add(new ScriptMemory(module.taskId(), module.id(), bytes, now));
             if (tasks != null) {
                 tasks.updateTaskMemory(module.taskId(), bytes);
             }
@@ -144,7 +143,7 @@ public final class MemoryCenter implements AutoCloseable {
         modules.devToolsContext().ifPresent(context -> {
             long bytes = threadAllocatedBytes(context);
             if (bytes >= 0) {
-                scripts.add(new ScriptMemory(0, DEVTOOLS, DEVTOOLS, bytes, now));
+                scripts.add(new ScriptMemory(0, DEVTOOLS, bytes, now));
             }
         });
         scripts.sort(Comparator.comparingLong(ScriptMemory::taskId));

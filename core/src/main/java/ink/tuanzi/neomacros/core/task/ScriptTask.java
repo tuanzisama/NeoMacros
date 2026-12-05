@@ -1,11 +1,10 @@
 package ink.tuanzi.neomacros.core.task;
 
-import ink.tuanzi.neomacros.core.module.manifest.ScriptCategory;
-
 /**
- * One macro activation tracked by the task manager: a loaded module from its
- * startup invocation to its unload. Each activation receives a unique task
- * id; finished tasks are kept in the registry's bounded history.
+ * One package activation tracked by the task manager: a loaded module from
+ * its load to its unload. Each activation receives a unique task id;
+ * finished tasks are kept in the registry's bounded history. A task names
+ * its package by the package id — the id every other module surface uses.
  */
 public final class ScriptTask {
 
@@ -17,8 +16,6 @@ public final class ScriptTask {
 
     private final long taskId;
     private final String packageId;
-    private final String macro;
-    private final ScriptCategory category;
     private final String startedBy;
     private final long startedAtMs;
     private final String playerUuid;
@@ -28,16 +25,12 @@ public final class ScriptTask {
     private final String mcVersion;
     private volatile Status status = Status.RUNNING;
     private volatile long endedAtMs;
-    private final java.util.concurrent.atomic.AtomicLong triggerCount = new java.util.concurrent.atomic.AtomicLong();
     private volatile long memBytes = -1;
 
-    ScriptTask(long taskId, String packageId, String macro, ScriptCategory category, String startedBy,
-               long startedAtMs, String playerUuid, String playerName, String gameType,
-               String serverAddress, String mcVersion) {
+    ScriptTask(long taskId, String packageId, String startedBy, long startedAtMs, String playerUuid,
+               String playerName, String gameType, String serverAddress, String mcVersion) {
         this.taskId = taskId;
         this.packageId = packageId;
-        this.macro = macro;
-        this.category = category;
         this.startedBy = startedBy;
         this.startedAtMs = startedAtMs;
         this.playerUuid = playerUuid;
@@ -52,22 +45,12 @@ public final class ScriptTask {
         return taskId;
     }
 
-    /** The runtime key of the owning module: its package id. */
+    /** The runtime key of the owning package. */
     public String packageId() {
         return packageId;
     }
 
-    /** The macro's display name (its manifest name). */
-    public String macro() {
-        return macro;
-    }
-
-    /** The macro category (keypress/event/services). */
-    public ScriptCategory category() {
-        return category;
-    }
-
-    /** How the task was started (autostart / lifecycle / manual / web). */
+    /** How the task was started (autostart / lifecycle / manual / reload). */
     public String startedBy() {
         return startedBy;
     }
@@ -87,11 +70,6 @@ public final class ScriptTask {
         return status;
     }
 
-    /** How many startup triggers were delivered to this macro. */
-    public long triggerCount() {
-        return triggerCount.get();
-    }
-
     /** The player UUID captured at task start; may be empty. */
     public String playerUuid() {
         return playerUuid;
@@ -107,19 +85,14 @@ public final class ScriptTask {
         return gameType;
     }
 
-    /** "Integrated" or the server address; may be empty. */
+    /** "Integrated" or the server address; may be empty when unknown. */
     public String serverAddress() {
         return serverAddress;
     }
 
-    /** The Minecraft version captured at task start; may be empty. */
+    /** The Minecraft version captured at task start; may be empty when unknown. */
     public String mcVersion() {
         return mcVersion;
-    }
-
-    /** Counts one delivered startup trigger. */
-    void countTrigger() {
-        triggerCount.incrementAndGet();
     }
 
     /** Marks the task stopped at the given time (registry-internal). */
@@ -142,18 +115,15 @@ public final class ScriptTask {
     }
 
     /** An immutable point-in-time snapshot handed to dispatchers and DTOs. */
-    public record Snapshot(long taskId, String packageId, String macro, ScriptCategory category,
-                           Status status, String startedBy, long startedAtMs, long endedAtMs,
-                           long triggerCount, String playerUuid, String playerName, String gameType,
-                           String serverAddress, String mcVersion, Long memBytes) {
+    public record Snapshot(long taskId, String packageId, Status status, String startedBy,
+                           long startedAtMs, long endedAtMs, String playerUuid, String playerName,
+                           String gameType, String serverAddress, String mcVersion, Long memBytes) {
 
         /** Captures the current state of the task. */
         public static Snapshot of(ScriptTask task) {
-            return new Snapshot(task.taskId, task.packageId, task.macro, task.category, task.status,
-                    task.startedBy, task.startedAtMs, task.endedAtMs, task.triggerCount.get(),
-                    task.playerUuid, task.playerName, task.gameType, task.serverAddress,
-                    task.mcVersion,
-                    task.memBytes < 0 ? null : task.memBytes);
+            return new Snapshot(task.taskId, task.packageId, task.status, task.startedBy,
+                    task.startedAtMs, task.endedAtMs, task.playerUuid, task.playerName, task.gameType,
+                    task.serverAddress, task.mcVersion, task.memBytes < 0 ? null : task.memBytes);
         }
     }
 }

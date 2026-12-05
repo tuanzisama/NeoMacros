@@ -3,7 +3,7 @@ package ink.tuanzi.neomacros.engine;
 import ink.tuanzi.neomacros.core.event.EventBus;
 import ink.tuanzi.neomacros.core.event.EventCatalog;
 import ink.tuanzi.neomacros.core.runtime.ScriptContext;
-import ink.tuanzi.neomacros.core.runtime.ScriptError;
+import ink.tuanzi.neomacros.core.runtime.ScriptEngine;
 import ink.tuanzi.neomacros.core.runtime.ScriptRuntime;
 import ink.tuanzi.neomacros.core.thread.ScriptThreadPool;
 import org.junit.jupiter.api.AfterEach;
@@ -15,15 +15,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Reads the {@code meta} object export and the {@code dispose} function
- * export from a real ES module (the drop-in manifest contract), and verifies
- * the dispose handle executes guest code on the context loop.
+ * Reads a data export and a function export from a real ES module, and
+ * verifies an exported function runs guest code on the context loop.
  */
 class ExportReaderTest {
 
@@ -81,28 +79,27 @@ class ExportReaderTest {
     }
 
     @Test
-    void readsDisposeFunctionExportAndRunsGuestCode() throws Exception {
+    void readsFunctionExportAndRunsGuestCode() throws Exception {
         Path module = scriptsDir.resolve("disposable.mjs");
         Files.writeString(module, "globalThis.__teardownRuns = 0;\n"
-                + "export function dispose() { globalThis.__teardownRuns += 1; }\n");
+                + "export function onUnload() { globalThis.__teardownRuns += 1; }\n");
 
         session.importModule("disposable", module);
-        Optional<Runnable> dispose = session.readExportedFunction("dispose");
-        assertTrue(dispose.isPresent());
+        assertEquals(ScriptEngine.ExportKind.FUNCTION, session.exportKind("onUnload"));
 
-        dispose.get().run();
+        session.invokeExportAwait("onUnload").get(5, java.util.concurrent.TimeUnit.SECONDS);
         assertEquals(1, session.global("__teardownRuns").asInt());
 
-        dispose.get().run();
+        session.invokeExportAwait("onUnload").get(5, java.util.concurrent.TimeUnit.SECONDS);
         assertEquals(2, session.global("__teardownRuns").asInt());
     }
 
     @Test
-    void absentFunctionExportYieldsEmpty(@TempDir Path dir) throws Exception {
-        Path module = scriptsDir.resolve("no-dispose.mjs");
+    void absentFunctionExportIsMissing() throws Exception {
+        Path module = scriptsDir.resolve("no-hook.mjs");
         Files.writeString(module, "export const meta = { name: 'x' };\n");
 
-        session.importModule("no-dispose", module);
-        assertTrue(session.readExportedFunction("dispose").isEmpty());
+        session.importModule("no-hook", module);
+        assertEquals(ScriptEngine.ExportKind.MISSING, session.exportKind("onUnload"));
     }
 }

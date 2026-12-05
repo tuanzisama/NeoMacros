@@ -132,7 +132,7 @@ class CommandOffloadTest {
         return new PanelBackend() {
             @Override
             public Meta meta() {
-                return new Meta(List.of(1), "0.1.0-test", "26.3", "dev");
+                return new Meta(List.of(1), Meta.CONTRACT, "0.1.0-test", "26.3", "dev");
             }
 
             @Override
@@ -142,6 +142,26 @@ class CommandOffloadTest {
 
             @Override
             public ink.tuanzi.neomacros.fabric.web.v1.MacroView macroAction(String id, String action) {
+                return null;
+            }
+
+            @Override
+            public ink.tuanzi.neomacros.fabric.web.v1.RuntimePackage runtimePackage(String id) {
+                return null;
+            }
+
+            @Override
+            public ink.tuanzi.neomacros.fabric.web.v1.KeybindsResponse keybinds() {
+                return null;
+            }
+
+            @Override
+            public ink.tuanzi.neomacros.fabric.web.v1.MigrationPlan migrationPlan(String id) {
+                return null;
+            }
+
+            @Override
+            public ink.tuanzi.neomacros.fabric.web.v1.MigrationResult applyMigration(String id) {
                 return null;
             }
 
@@ -192,12 +212,7 @@ class CommandOffloadTest {
 
             @Override
             public ink.tuanzi.neomacros.fabric.web.v1.MacroView createMacro(
-                    String category, String author, String name, String description) {
-                return null;
-            }
-
-            @Override
-            public ink.tuanzi.neomacros.fabric.web.v1.MacroView moveMacro(String from, String to) {
+                    String author, String name, String description, String lifecycle) {
                 return null;
             }
 

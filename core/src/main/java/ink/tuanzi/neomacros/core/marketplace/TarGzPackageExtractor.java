@@ -1,9 +1,10 @@
 package ink.tuanzi.neomacros.core.marketplace;
 
+import ink.tuanzi.neomacros.core.module.PackageCompat;
+import ink.tuanzi.neomacros.core.module.legacy.LegacyManifestParser;
 import ink.tuanzi.neomacros.core.module.manifest.MacroManifest;
 import ink.tuanzi.neomacros.core.module.manifest.ManifestParseException;
 import ink.tuanzi.neomacros.core.module.manifest.ManifestParser;
-import ink.tuanzi.neomacros.core.module.manifest.ScriptCategory;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -37,7 +38,8 @@ import java.util.zip.GZIPOutputStream;
  * protection), archive entry count cap, tar header checksum validation, strict
  * rejection of symlinks/hardlinks/devices/FIFOs, path-traversal and Windows
  * hostname/segment checks, extension allowlist, unambiguous single top-level
- * directory unwrapping, and full {@link ManifestParser} + category validation.
+ * directory unwrapping, and full manifest validation. Installing never
+ * rewrites a byte: the files are hashed exactly as packed.
  */
 public final class TarGzPackageExtractor {
 
@@ -49,24 +51,41 @@ public final class TarGzPackageExtractor {
     public static final Set<String> ASSET_EXTENSIONS = Set.of(
             "png", "jpg", "jpeg", "webp", "ogg", "wav");
 
+    /** The manifest file names, the current one first. */
+    private static final List<String> MANIFEST_NAMES = List.of(
+            ManifestParser.FILE_NAME, ManifestParser.LEGACY_FILE_NAME);
+
     private static final int BLOCK_SIZE = 512;
 
     private TarGzPackageExtractor() {
     }
 
-    /** Validated, fully unpacked in-memory script package ready for preview or staging. */
+    /**
+     * Validated, fully unpacked in-memory package ready for preview or staging.
+     * A pre-0.9 package installs as it is — the installer only reports that
+     * it will need migration; rewriting it is the migrator's job.
+     *
+     * @param manifest   the package identity as declared
+     * @param compat     whether the package is current or predates 0.9
+     * @param files      package-relative path to content
+     * @param fileHashes package-relative path to the SHA-256 of the content
+     */
     public record ExtractedPackage(
             MacroManifest manifest,
-            ScriptCategory category,
+            PackageCompat compat,
             Map<String, byte[]> files,
             Map<String, String> fileHashes) {
+
+        /** Whether the installed package will be listed as needing migration. */
+        public boolean needsMigration() {
+            return compat != PackageCompat.OK;
+        }
     }
 
     /**
      * Unpacks and validates a {@code .tar.gz} package completely in memory.
      *
      * @param tarGzBytes        raw archive bytes
-     * @param expectedCategory  required category (nullable — inferred from manifest config when null)
      * @param expectedPackageId required {@code package_id} (nullable for direct-URL installs)
      * @param maxBytes          upper bound for both compressed and extracted total bytes
      * @param maxEntries        maximum regular file entries allowed
@@ -74,11 +93,11 @@ public final class TarGzPackageExtractor {
      * @throws IllegalArgumentException on any archive, security, or manifest validation failure
      */
     public static ExtractedPackage inspect(byte[] tarGzBytes,
-                                           ScriptCategory expectedCategory,
                                            String expectedPackageId,
                                            long maxBytes,
                                            int maxEntries,
                                            Consumer<String> warn) {
+        Consumer<String> warnSink = warn != null ? warn : m -> { };
         if (tarGzBytes == null || tarGzBytes.length == 0) {
             throw new IllegalArgumentException("empty tar.gz archive");
         }
@@ -93,7 +112,7 @@ public final class TarGzPackageExtractor {
 
         // Validate every final path and extension.
         Map<String, byte[]> validatedFiles = new TreeMap<>(
-                Comparator.comparing((String p) -> !ManifestParser.PRIORITY.contains(p))
+                Comparator.comparing((String p) -> !MANIFEST_NAMES.contains(p))
                         .thenComparing(Comparator.naturalOrder()));
         for (Map.Entry<String, byte[]> entry : normalized.entrySet()) {
             String relPath = validateAndNormalizePath(entry.getKey());
@@ -107,9 +126,9 @@ public final class TarGzPackageExtractor {
             }
         }
 
-        // Locate and validate manifest in priority order.
+        // Locate the manifest, the current file name first.
         String manifestName = null;
-        for (String candidate : ManifestParser.PRIORITY) {
+        for (String candidate : MANIFEST_NAMES) {
             if (validatedFiles.containsKey(candidate)) {
                 manifestName = candidate;
                 break;
@@ -117,12 +136,29 @@ public final class TarGzPackageExtractor {
         }
         if (manifestName == null) {
             throw new IllegalArgumentException(
-                    "package is missing neomacro.yml or neomacro.json at its root");
+                    "package is missing " + ManifestParser.FILE_NAME + " at its root");
         }
         String manifestText = new String(validatedFiles.get(manifestName), StandardCharsets.UTF_8);
+
+        // Same classification as discovery: a YAML manifest is a legacy
+        // package whatever it holds; a JSON one must parse as strict JSON
+        // and is legacy when it carries an old behavior field.
         MacroManifest manifest;
+        PackageCompat compat;
         try {
-            manifest = ManifestParser.parseText(manifestText, manifestName, warn != null ? warn : m -> { });
+            if (manifestName.equals(ManifestParser.LEGACY_FILE_NAME)) {
+                manifest = LegacyManifestParser.parseText(manifestText, manifestName).identity();
+                compat = PackageCompat.LEGACY_MANIFEST;
+            } else {
+                Map<String, Object> document = ManifestParser.readDocument(manifestText, manifestName);
+                if (LegacyManifestParser.hasLegacyFields(document)) {
+                    manifest = LegacyManifestParser.parseText(manifestText, manifestName).identity();
+                    compat = PackageCompat.LEGACY_MANIFEST;
+                } else {
+                    manifest = ManifestParser.parseText(manifestText, manifestName, warnSink);
+                    compat = PackageCompat.OK;
+                }
+            }
         } catch (ManifestParseException e) {
             throw new IllegalArgumentException("invalid package manifest: " + e.getMessage(), e);
         }
@@ -133,26 +169,8 @@ public final class TarGzPackageExtractor {
                     + "' does not match expected '" + expectedPackageId + "'");
         }
 
-        ScriptCategory category = expectedCategory != null
-                ? expectedCategory : inferCategory(manifest);
-        try {
-            manifest.validateFor(category, warn != null ? warn : m -> { });
-        } catch (ManifestParseException e) {
-            throw new IllegalArgumentException("manifest invalid for category '" + category.dirName()
-                    + "': " + e.getMessage(), e);
-        }
-
-        // Declare the resolved type on disk: inject a missing top-level
-        // `category` field before hashing, so installed manifests match the
-        // flat-layout convention and local-modification detection stays
-        // exact (the recorded hashes cover the injected bytes).
-        String declaredManifestText = ink.tuanzi.neomacros.core.module.manifest.CategoryFolderMigrator
-                .ensureManifestCategory(manifestText, manifestName, category);
-        if (declaredManifestText != manifestText) {
-            validatedFiles.put(manifestName, declaredManifestText.getBytes(StandardCharsets.UTF_8));
-        }
-
-        // Verify entry file exists inside the package.
+        // Verify the entry file exists inside the package (npm semantics:
+        // a declared main wins over a coexisting index.js and must exist).
         String entryPath = resolveEntryPath(manifest, validatedFiles);
         if (entryPath == null) {
             throw new IllegalArgumentException("package is missing entry file (index.js or manifest main)");
@@ -162,7 +180,7 @@ public final class TarGzPackageExtractor {
         for (Map.Entry<String, byte[]> entry : validatedFiles.entrySet()) {
             hashes.put(entry.getKey(), sha256Hex(entry.getValue()));
         }
-        return new ExtractedPackage(manifest, category, Map.copyOf(validatedFiles), Map.copyOf(hashes));
+        return new ExtractedPackage(manifest, compat, Map.copyOf(validatedFiles), Map.copyOf(hashes));
     }
 
     /** Writes a validated package into {@code targetDir} (must be an empty or non-existent staging dir). */
@@ -497,7 +515,7 @@ public final class TarGzPackageExtractor {
 
     private static Map<String, byte[]> unwrapSingleTopDirectory(Map<String, byte[]> files) {
         // If a manifest already sits at the archive root, never unwrap.
-        for (String manifestName : ManifestParser.PRIORITY) {
+        for (String manifestName : MANIFEST_NAMES) {
             if (files.containsKey(manifestName)) {
                 return files;
             }
@@ -552,24 +570,11 @@ public final class TarGzPackageExtractor {
         return String.join("/", segments);
     }
 
-    private static ScriptCategory inferCategory(MacroManifest manifest) {
-        var cfg = manifest.configOrEmpty();
-        if (cfg.keypress() != null) {
-            return ScriptCategory.KEYPRESS;
-        }
-        if (cfg.event() != null) {
-            return ScriptCategory.EVENT;
-        }
-        return ScriptCategory.SERVICES;
-    }
-
+    /** The entry module: the manifest {@code main} when declared (it must exist), else {@code index.js}. */
     private static String resolveEntryPath(MacroManifest manifest, Map<String, byte[]> files) {
-        if (files.containsKey("index.js")) {
-            return "index.js";
-        }
         String main = manifest.main();
-        if (main == null || main.isBlank()) {
-            return null;
+        if (main.isBlank()) {
+            return files.containsKey("index.js") ? "index.js" : null;
         }
         String normalized = stripLeadingDotSlash(main.replace('\\', '/'));
         return files.containsKey(normalized) ? normalized : null;

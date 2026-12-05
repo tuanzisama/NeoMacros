@@ -170,7 +170,6 @@ class ScriptLoadIntegrationTest {
         manager.load(writeEntry(manager, "storer", String.join("\n",
                 "neo.storage.put('count', { n: 7 });",
                 "neo.chat.log('COUNT-' + neo.storage.get('count').n);",
-                "export function startup() {}",
                 "")));
 
         assertTrue(chatLines.contains("log:COUNT-7"), "chat lines were: " + chatLines);
@@ -195,7 +194,6 @@ class ScriptLoadIntegrationTest {
                 "neo.thread.sleep(10).then(() => {",
                 "  neo.chat.log('SLEEP-OK');",
                 "});",
-                "export function startup() {}",
                 "")));
 
         runtime.eventBus().publish("tick", 1L);
@@ -215,12 +213,10 @@ class ScriptLoadIntegrationTest {
         var alice = writeEntry(manager, "alice", "shared", String.join("\n",
                 "neo.storage.put('who', 'alice');",
                 "neo.chat.log('FROM-' + neo.storage.get('who'));",
-                "export function startup() {}",
                 ""));
         var bob = writeEntry(manager, "bob", "shared", String.join("\n",
                 "neo.storage.put('who', 'bob');",
                 "neo.chat.log('FROM-' + neo.storage.get('who'));",
-                "export function startup() {}",
                 ""));
 
         var loadedAlice = manager.load(alice);
@@ -242,8 +238,8 @@ class ScriptLoadIntegrationTest {
     }
 
     /**
-     * Writes one script folder (manifest + index.js) for {@code test.<name>}
-     * and returns its discovery entry.
+     * Writes one package folder ({@code neomacro.json} + {@code index.js})
+     * for {@code test.<name>} and returns its discovery entry.
      */
     private ink.tuanzi.neomacros.core.module.ScriptEntry writeEntry(
             ink.tuanzi.neomacros.core.module.ModuleManager manager, String name, String source)
@@ -259,11 +255,16 @@ class ScriptLoadIntegrationTest {
         // package_id format (no first-discovery migration involved).
         String slug = ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator.slug(name);
         String pkgId = author + "." + slug;
-        Path folder = scriptsDir.resolve("event").resolve(pkgId);
+        Path folder = scriptsDir.resolve(pkgId);
         Files.createDirectories(folder);
-        Files.writeString(folder.resolve("neomacro.yml"),
-                "package_id: " + pkgId + "\nname: " + slug + "\nversion: 1.0.0\nauthor: " + author + "\n"
-                        + "config:\n  event:\n    on: [tick]\n");
+        Files.writeString(folder.resolve("neomacro.json"), String.join("\n",
+                "{",
+                "  \"package_id\": \"" + pkgId + "\",",
+                "  \"name\": \"" + slug + "\",",
+                "  \"version\": \"1.0.0\",",
+                "  \"author\": \"" + author + "\"",
+                "}",
+                ""));
         Files.writeString(folder.resolve("index.js"), source);
         return manager.discover().stream()
                 .filter(e -> e.id().equals(pkgId))

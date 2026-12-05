@@ -17,7 +17,9 @@ import ink.tuanzi.neomacros.core.api.entity.EntityApi;
 import ink.tuanzi.neomacros.core.api.EventsApi;
 import ink.tuanzi.neomacros.core.api.FsApi;
 import ink.tuanzi.neomacros.core.api.InputApi;
+import ink.tuanzi.neomacros.core.api.KeybindRegistryStore;
 import ink.tuanzi.neomacros.core.api.NetApi;
+import ink.tuanzi.neomacros.core.api.PackageApi;
 import ink.tuanzi.neomacros.core.api.PerformanceApi;
 import ink.tuanzi.neomacros.core.api.player.PlayerApi;
 import ink.tuanzi.neomacros.core.api.ScriptApiEnvironment;
@@ -32,10 +34,13 @@ import ink.tuanzi.neomacros.core.event.EventCatalog;
 import ink.tuanzi.neomacros.core.event.PortEventWiring;
 import ink.tuanzi.neomacros.core.event.ProductionEventSet;
 import ink.tuanzi.neomacros.core.event.SyncWatchdog;
+import ink.tuanzi.neomacros.core.module.ActivationTable;
+import ink.tuanzi.neomacros.core.module.ConfigVersionTable;
 import ink.tuanzi.neomacros.core.module.LoadedModule;
 import ink.tuanzi.neomacros.core.module.ModuleManager;
 import ink.tuanzi.neomacros.core.module.ScriptEntry;
-import ink.tuanzi.neomacros.core.module.manifest.ScriptCategory;
+import ink.tuanzi.neomacros.core.module.legacy.LegacyManifestParser;
+import ink.tuanzi.neomacros.core.module.legacy.LegacyMigrator;
 import ink.tuanzi.neomacros.core.runtime.ScriptEngine;
 import ink.tuanzi.neomacros.core.runtime.ScriptRuntime;
 import ink.tuanzi.neomacros.core.security.TrustManager;
@@ -85,6 +90,10 @@ public final class NeoMacrosFabric implements ClientModInitializer {
     private static ink.tuanzi.neomacros.fabric.web.WebRuntime webRuntime;
     private static ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService marketplaceService;
     private static ink.tuanzi.neomacros.fabric.update.UpdateChecker updateChecker;
+    /** Which packages the host may load on its own (shared with the panel backend). */
+    private static ActivationTable activation;
+    /** Every key binding packages registered, remembered across sessions. */
+    private static KeybindRegistryStore keybindRegistry;
 
     /**
      * The version string this install actually runs (channel-suffixed, e.g.
@@ -136,6 +145,8 @@ public final class NeoMacrosFabric implements ClientModInitializer {
 
         macrosDir = options.macrosDir.isEmpty()
                 ? configDir.resolve("macros") : Path.of(options.macrosDir);
+        keybindRegistry = KeybindRegistryStore.load(configDir.resolve("keybinds.json"),
+                message -> LOGGER.warn("neomacros keybinds: {}", message));
         boolean seeded = ExampleSeeder.ensureLayout(macrosDir,
                 message -> LOGGER.info("neomacros: {}", message));
         if (!seeded) {
@@ -164,7 +175,8 @@ public final class NeoMacrosFabric implements ClientModInitializer {
                 EventsApi.class, ThreadApi.class, ChatApi.class, StorageApi.class,
                 PerformanceApi.class,
                 WorldApi.class, EntityApi.class, PlayerApi.class,
-                ink.tuanzi.neomacros.core.api.client.ClientApi.class));
+                ink.tuanzi.neomacros.core.api.client.ClientApi.class,
+                PackageApi.class));
         registry.registerInstance(new ink.tuanzi.neomacros.core.api.reflect.ReflectApi(
                 ink.tuanzi.neomacros.adapter.FabricClassResolver::resolve));
         registry.registerInstance(
@@ -413,24 +425,40 @@ public final class NeoMacrosFabric implements ClientModInitializer {
         });
         var inputApi = new InputApi(new InputApi.InputBridge() {
             @Override
-            public Object registerKeybind(String keyName, java.util.function.Consumer<Integer> sink) {
-                return adapter.input().registerKeybind(keyName, sink);
+            public void ensureKeyMapping(String translationKey, String key) {
+                adapter.input().ensureKeyMapping(translationKey, key);
             }
 
             @Override
-            public Object registerKeyPress(String keyName, Runnable sink) {
-                adapter.input().registerKeyPress(keyName, sink);
-                return keyName;
+            public String currentKey(String translationKey) {
+                return adapter.input().currentKey(translationKey);
+            }
+
+            @Override
+            public void rebindKeyMapping(String translationKey, String key) {
+                adapter.input().rebindKeyMapping(translationKey, key);
+            }
+
+            @Override
+            public void labelKeyMapping(String translationKey, String label) {
+                adapter.input().labelKeyMapping(translationKey, label);
+            }
+
+            @Override
+            public void attachKeyHandler(String translationKey,
+                                         java.util.function.Consumer<ink.tuanzi.neomacros.port.model.KeyPress> handler,
+                                         String on, List<String> modifiers) {
+                adapter.input().attachKeyHandler(translationKey, handler, on, modifiers);
+            }
+
+            @Override
+            public void releaseKeyHandler(String translationKey) {
+                adapter.input().releaseKeyHandler(translationKey);
             }
 
             @Override
             public void onScroll(java.util.function.DoubleConsumer sink) {
                 adapter.input().onScroll(sink::accept);
-            }
-
-            @Override
-            public void unregister(Object handle) {
-                adapter.input().unregister(handle);
             }
 
             @Override
@@ -457,7 +485,7 @@ public final class NeoMacrosFabric implements ClientModInitializer {
             public void setBind(String bindName, String keyName) {
                 adapter.input().setBind(bindName, keyName);
             }
-        }, inputDelayer);
+        }, inputDelayer, keybindRegistry);
         registry.registerInstance(inputApi);
         registry.promoteRootMembers("thread", java.util.List.of("sleep", "ticks", "nextTick", "runOnMain"));
         ScriptApiEnvironment.install(bus, adapter);
@@ -552,31 +580,16 @@ public final class NeoMacrosFabric implements ClientModInitializer {
         tasks = new ink.tuanzi.neomacros.core.task.TaskRegistry();
         tasks.metadataProvider(NeoMacrosFabric::captureTaskMetadata);
         modules.withTaskRegistry(tasks);
-        // An explicit enable/disable (panel or command) always wins; without
-        // one, the manifest's config.service.autostart is the initial default
-        // (absent or null = true). The filter is keyed by package id.
-        modules.withAutoloadFilter(id -> {
-            Boolean saved = options.autoload.get(id);
-            if (saved != null) {
-                return saved;
-            }
-            return modules.entries().stream()
-                    .filter(entry -> entry.id().equals(id))
-                    .findFirst()
-                    .map(entry -> {
-                        var service = entry.manifest().configOrEmpty().service();
-                        return service == null || service.autostart() == null || service.autostart();
-                    })
-                    .orElse(true);
-        });
-        // Key-mapping registration splices vanilla options state: module
-        // loads run on the module worker, so the MC-facing hooks hop back to
-        // the game thread.
-        modules.onLoad(module -> MainThread.run(() -> registerScriptBinding(module)));
+        // The activation table is the one source of "may the host load this
+        // package on its own": the panel, the commands, and the installer
+        // all write it.
+        activation = new ActivationTable(options, configManager::save);
+        modules.withAutoloadFilter(activation::isActive);
+        // The recorded version of each package drives its onInstall /
+        // onUpdate gates.
+        modules.withVersionTable(new ConfigVersionTable(options, configManager::save));
         modules.onLoad(module ->
                 PerformanceApi.touch(module.id()));
-        modules.onUnload(module -> MainThread.run(() ->
-                adapter.input().unregisterScriptBinding(module.id())));
         modules.onUnload(module ->
                 PerformanceApi.drop(module.id()));
         // A pending runtime permission request outlives nothing: its script
@@ -594,7 +607,9 @@ public final class NeoMacrosFabric implements ClientModInitializer {
         var panelEvents = new ink.tuanzi.neomacros.fabric.web.sse.PanelEvents();
         webRuntime = new ink.tuanzi.neomacros.fabric.web.WebRuntime(
                 modules, options, configManager, macrosDir, runtime.mainThread(), panelEvents,
-                runtimeVersion, mcVersion(), tasks);
+                runtimeVersion, mcVersion(), tasks,
+                keybindRegistry, name -> adapter.input().currentKey(name),
+                configDir.resolve("migration-backup"));
         modules.onLoadError(webRuntime::moduleLoadError);
         modules.onLoad(webRuntime::moduleLoaded);
         modules.onUnload(webRuntime::moduleUnloaded);
@@ -761,154 +776,76 @@ public final class NeoMacrosFabric implements ClientModInitializer {
         registerCommands(errorPresenter, updateChecker, adapter.chat(),
                 permissionRequests);
         PanelMenuButton.register();
-        preRegisterScriptBindings();
-        // Raw keyboard source: the cancellable path fans the edge out to the
-        // key:press event (sync subscribers may cancel, which also swallows
-        // the vanilla update) and then to the keydown/keyup macro dispatch.
+        preRegisterKeyMappings();
+        // Raw keyboard source: the cancellable path fans the edge out to
+        // the key:press event (sync subscribers may cancel, which also
+        // swallows the vanilla update) and then to the keydown / keyup
+        // bindings of the loaded packages.
         ink.tuanzi.neomacros.adapter.KeyEdgeHub.registerCancellable(raw -> {
             boolean canceled = adapter.input().fireKeyPress(new ink.tuanzi.neomacros.port.model.KeyPressEdge(
                     raw.keyName(), raw.keyCode(), raw.down()));
             if (!canceled) {
-                dispatchRawKey(raw);
+                adapter.input().fireRawKey(raw.keyName(), raw.keyCode(), raw.down());
             }
             return canceled;
         });
+        // A package that waits for its migration is visible where the player
+        // looks first: one clickable chat line at startup.
+        adapter.lifecycle().onGameStart(() -> ModuleWorker.execute(() -> {
+            List<ScriptEntry> waiting = needsMigration();
+            if (waiting.isEmpty()) {
+                return;
+            }
+            MainThread.run(() -> adapter.chat().logClickable(
+                    Msg.line(UiText.tr("neomacros.chat.needs_migration", Msg.num(waiting.size()))),
+                    "/neomacros list"));
+        }));
+    }
+
+    /** The pre-0.9 mapping name of a package's manifest-declared key binding. */
+    private static final String LEGACY_SCRIPT_KEY_PREFIX = "neomacros.script.";
+
+    /** The discovered packages that wait for their migration, in package id order. */
+    private static List<ScriptEntry> needsMigration() {
+        return modules.discover().stream()
+                .filter(ScriptEntry::needsMigration)
+                .sorted(java.util.Comparator.comparing(ScriptEntry::packageId))
+                .toList();
     }
 
     /**
-     * Registers one key mapping per discovered keypress macro during
-     * client init, while fabric api still accepts registrations. When the
-     * script actually loads, the binding hook reuses the existing mapping
-     * and only re-attaches its sink.
+     * Registers one key mapping per remembered key binding during client
+     * init, while fabric api still accepts registrations and before vanilla
+     * loads {@code options.txt} — which is what restores the player's own
+     * choice of key. A package's later {@code bindKey} call only attaches
+     * its handler. Bindings of packages that no longer exist are skipped.
+     *
+     * <p>A package that waits for its migration keeps its pre-0.9 mapping
+     * registered as well, with no handler: vanilla restores, and keeps
+     * saving, only keys whose mapping exists, so without this the key the
+     * player chose for the old package would be gone before the migration
+     * could read it. The mapping is not registered any more once the
+     * package is migrated.</p>
      */
-    private static void preRegisterScriptBindings() {
+    private static void preRegisterKeyMappings() {
+        for (KeybindRegistryStore.Entry binding : keybindRegistry.entries()) {
+            if (!Files.isDirectory(macrosDir.resolve(binding.packageId()))) {
+                continue;
+            }
+            adapter.input().ensureKeyMapping(binding.translationKey(), binding.key());
+            adapter.input().labelKeyMapping(binding.translationKey(), binding.label());
+        }
         for (ScriptEntry entry : modules.discover()) {
-            if (entry.category() != ScriptCategory.KEYPRESS
-                    || !options.autoload.getOrDefault(entry.id(), true)) {
+            var legacy = entry.legacy();
+            if (legacy == null || legacy.kind() != LegacyManifestParser.Kind.KEYPRESS) {
                 continue;
             }
-            String key = entry.effectiveKey(options.keybinds);
-            if (key.isEmpty()) {
-                continue;
-            }
-            String id = entry.id();
-            adapter.input().registerScriptBinding(id, key,
-                    clicks -> triggerKeypress(id, key, clicks));
-        }
-    }
-
-    /** Registers (or re-registers) one loaded keypress script's key binding. */
-    private static void registerScriptBinding(LoadedModule module) {
-        if (module.entry().category() != ScriptCategory.KEYPRESS) {
-            return;
-        }
-        String key = module.entry().effectiveKey(options.keybinds);
-        if (key.isEmpty()) {
-            return;
-        }
-        String id = module.id();
-        adapter.input().registerScriptBinding(id, key,
-                clicks -> triggerKeypress(id, key, clicks));
-    }
-
-    /**
-     * Delivers one raw key edge to matching keydown/keyup macros: the edge,
-     * effective binding, and required modifiers must all match.
-     */
-    private static void dispatchRawKey(ink.tuanzi.neomacros.adapter.KeyEdgeHub.RawKey event) {
-        String edge = event.down() ? "keydown" : "keyup";
-        String keyName = event.keyName();
-        List<String> modifiers = polledModifiers();
-        for (LoadedModule module : modules.loaded()) {
-            if (module.entry().category() != ScriptCategory.KEYPRESS) {
-                continue;
-            }
-            var keypress = module.entry().manifest().configOrEmpty().keypress();
-            if (keypress == null || !keypress.onOrDefault().equals(edge)) {
-                continue;
-            }
-            String effective = module.entry().effectiveKey(options.keybinds);
-            if (effective.isEmpty() || !effective.equals(keyName)) {
-                continue;
-            }
-            if (!holdsAllModifiers(modifiers, keypress.modifiersOrEmpty())) {
-                continue;
-            }
-            Map<String, Object> payload = new java.util.LinkedHashMap<>();
-            payload.put("event", edge);
-            payload.put("key", keyName);
-            payload.put("code", event.keyCode());
-            payload.put("clicks", 1);
-            payload.put("modifiers", modifiers);
-            modules.trigger(module.id(), payload);
-        }
-    }
-
-    /** Delivers one polled press-edge keypress trigger with fresh modifiers. */
-    private static void triggerKeypress(String id, String key, int clicks) {
-        LoadedModule module = modules.loaded(id).orElse(null);
-        if (module == null) {
-            return;
-        }
-        var keypress = module.entry().manifest().configOrEmpty().keypress();
-        List<String> modifiers = polledModifiers();
-        if (keypress != null && !holdsAllModifiers(modifiers, keypress.modifiersOrEmpty())) {
-            return;
-        }
-        Map<String, Object> payload = new java.util.LinkedHashMap<>();
-        payload.put("event", "keypress");
-        payload.put("key", key);
-        payload.put("code", com.mojang.blaze3d.platform.InputConstants.getKey(key).getValue());
-        payload.put("clicks", clicks);
-        payload.put("modifiers", modifiers);
-        modules.trigger(id, payload);
-    }
-
-    /**
-     * Modifier names currently held, polled at dispatch time (the key-state
-     * hook carries no modifier mask). The isKeyDown signature changed
-     * per input back end: SDL scancode on 26.3, window+key on older nodes.
-     */
-    private static List<String> polledModifiers() {
-        List<String> out = new java.util.ArrayList<>();
-        if (keyDown("key.keyboard.left.control") || keyDown("key.keyboard.right.control")) {
-            out.add("ctrl");
-        }
-        if (keyDown("key.keyboard.left.shift") || keyDown("key.keyboard.right.shift")) {
-            out.add("shift");
-        }
-        if (keyDown("key.keyboard.left.alt") || keyDown("key.keyboard.right.alt")) {
-            out.add("alt");
-        }
-        return out;
-    }
-
-    /** Whether one named key is currently held down. */
-    private static boolean keyDown(String keyName) {
-        int value = com.mojang.blaze3d.platform.InputConstants.getKey(keyName).getValue();
-        //? if >=26.3 {
-        return com.mojang.blaze3d.platform.InputConstants.isKeyDown(value);
-        //?} elif >=26.1 {
-        /*
-        return com.mojang.blaze3d.platform.InputConstants.isKeyDown(
-                net.minecraft.client.Minecraft.getInstance().getWindow(), value);
-        */
-        //?} else {
-        /*
-        return com.mojang.blaze3d.platform.InputConstants.isKeyDown(
-                net.minecraft.client.Minecraft.getInstance().getWindow().getWindow(), value);
-        */
-        //?}
-    }
-
-    /** Lenient modifier matching: every required key must be held; extras are fine. */
-    private static boolean holdsAllModifiers(List<String> held, List<String> required) {
-        for (String modifier : required) {
-            if (!held.contains(modifier)) {
-                return false;
+            String override = options.keybinds.get(entry.id());
+            String key = override != null && !override.isBlank() ? override : legacy.key();
+            if (!key.isEmpty()) {
+                adapter.input().ensureKeyMapping(LEGACY_SCRIPT_KEY_PREFIX + entry.id(), key);
             }
         }
-        return true;
     }
 
     /** Captures the session metadata a new task row shows (main-thread marshalled). */
@@ -952,7 +889,7 @@ public final class NeoMacrosFabric implements ClientModInitializer {
         if (count > 0) {
             LOGGER.warn("neomacros: {} flat script(s) remain in the legacy folder {} and are no"
                     + " longer loaded; move each one into macros/<author>.<name>/ with a"
-                    + " neomacro.yml manifest (declaring its category)", count, legacy);
+                    + " neomacro.json manifest", count, legacy);
         }
     }
 
@@ -1005,15 +942,6 @@ public final class NeoMacrosFabric implements ClientModInitializer {
         return builder.buildFuture();
     };
 
-    /** Suggests the script type tokens. */
-    private static final SuggestionProvider<net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource>
-            SUGGEST_CATEGORY = (ctx, builder) -> {
-        for (ScriptCategory category : ScriptCategory.values()) {
-            builder.suggest(category.dirName());
-        }
-        return builder.buildFuture();
-    };
-
     /** The discovered entry with the given package id, if any. */
     private static Optional<ScriptEntry> entry(String packageId) {
         return modules.discover().stream()
@@ -1022,10 +950,9 @@ public final class NeoMacrosFabric implements ClientModInitializer {
     }
 
     /**
-     * Resolves a script reference to its discovered entry. The package id
-     * wins; the legacy bare manifest name and the pre-flatten
-     * {@code {category}:{name}} spelling still resolve, but only while they
-     * identify exactly one script (two authors may share a bare name).
+     * Resolves a package reference to its discovered entry. The package id
+     * wins; the bare manifest name still resolves, but only while it
+     * identifies exactly one package (two authors may share a bare name).
      * Suggestions offer package ids. Runs on the module worker.
      */
     private static Optional<ScriptEntry> resolveScript(String reference) {
@@ -1036,11 +963,10 @@ public final class NeoMacrosFabric implements ClientModInitializer {
         if (exact.isPresent()) {
             return exact;
         }
-        List<ScriptEntry> legacy = entries.stream()
-                .filter(e -> reference.equals(e.manifest().name())
-                        || reference.equals(e.category().dirName() + ":" + e.manifest().name()))
+        List<ScriptEntry> bare = entries.stream()
+                .filter(e -> reference.equals(e.manifest().name()))
                 .toList();
-        return legacy.size() == 1 ? Optional.of(legacy.get(0)) : Optional.empty();
+        return bare.size() == 1 ? Optional.of(bare.get(0)) : Optional.empty();
     }
 
     /** Suggests every discovered script by its package id (cached entries only). */
@@ -1192,23 +1118,21 @@ public final class NeoMacrosFabric implements ClientModInitializer {
                                 // The digest needs a fresh discovery (a walk of
                                 // every macro folder); the worker takes the scan.
                                 ModuleWorker.execute(() ->
-                                        feedbackText(ctx, describeScripts(null)));
+                                        feedbackText(ctx, describePackages()));
                                 return Command.SINGLE_SUCCESS;
-                            })
-                            .then(argument("category", StringArgumentType.word())
-                                    .suggests(SUGGEST_CATEGORY)
+                            }))
+                    .then(literal("migrate")
+                            .then(argument("script", StringArgumentType.string())
+                                    .suggests(SUGGEST_ANY)
                                     .executes(ctx -> {
-                                        ScriptCategory category = ScriptCategory
-                                                .fromDirName(string(ctx, "category"));
-                                        if (category == null) {
-                                            feedback(ctx, "neomacros.cmd.unknown_category",
-                                                    Msg.name(string(ctx, "category")));
-                                            return 0;
-                                        }
-                                        ModuleWorker.execute(() ->
-                                                feedbackText(ctx, describeScripts(category)));
+                                        migrateCommand(ctx, string(ctx, "script"), false);
                                         return Command.SINGLE_SUCCESS;
-                                    })))
+                                    })
+                                    .then(literal("confirm")
+                                            .executes(ctx -> {
+                                                migrateCommand(ctx, string(ctx, "script"), true);
+                                                return Command.SINGLE_SUCCESS;
+                                            }))))
                     .then(literal("reload")
                             .executes(ctx -> {
                                 // Reload blocks until every script recompiles; the
@@ -1233,6 +1157,11 @@ public final class NeoMacrosFabric implements ClientModInitializer {
                                                 return;
                                             }
                                             String id = resolved.get().id();
+                                            if (resolved.get().needsMigration()) {
+                                                feedback(ctx, "neomacros.cmd.needs_migration_action",
+                                                        Msg.name(id));
+                                                return;
+                                            }
                                             modules.reload(id);
                                             feedback(ctx, "neomacros.cmd.reloaded_one",
                                                     Msg.name(id));
@@ -1248,16 +1177,19 @@ public final class NeoMacrosFabric implements ClientModInitializer {
                                         // all run on the worker: nothing on the game
                                         // thread beyond parsing the command itself.
                                         ModuleWorker.execute(() -> {
-                                            String id = resolveScript(target)
-                                                    .map(ScriptEntry::id).orElse(target);
-                                            if (entry(id).isEmpty()) {
+                                            Optional<ScriptEntry> resolved = resolveScript(target);
+                                            if (resolved.isEmpty()) {
                                                 feedback(ctx, "neomacros.cmd.unknown_script",
+                                                        Msg.name(target));
+                                                return;
+                                            }
+                                            String id = resolved.get().id();
+                                            if (resolved.get().needsMigration()) {
+                                                feedback(ctx, "neomacros.cmd.needs_migration_action",
                                                         Msg.name(id));
                                                 return;
                                             }
-                                            options.autoload = mutableAutoload();
-                                            options.autoload.put(id, true);
-                                            configManager.save();
+                                            activation.activate(id);
                                             if (modules.loaded(id).isEmpty()) {
                                                 modules.loadById(id);
                                             }
@@ -1271,16 +1203,14 @@ public final class NeoMacrosFabric implements ClientModInitializer {
                                     .executes(ctx -> {
                                         String target = string(ctx, "script");
                                         ModuleWorker.execute(() -> {
-                                            String id = resolveScript(target)
-                                                    .map(ScriptEntry::id).orElse(target);
-                                            if (entry(id).isEmpty()) {
+                                            Optional<ScriptEntry> resolved = resolveScript(target);
+                                            if (resolved.isEmpty()) {
                                                 feedback(ctx, "neomacros.cmd.unknown_script",
-                                                        Msg.name(id));
+                                                        Msg.name(target));
                                                 return;
                                             }
-                                            options.autoload = mutableAutoload();
-                                            options.autoload.put(id, false);
-                                            configManager.save();
+                                            String id = resolved.get().id();
+                                            activation.deactivate(id, ActivationTable.USER);
                                             modules.unload(id);
                                             feedback(ctx, "neomacros.cmd.disabled", Msg.name(id));
                                         });
@@ -1546,38 +1476,40 @@ public final class NeoMacrosFabric implements ClientModInitializer {
     }
 
     /**
-     * A config map accepting mutation: the defaults are immutable and the
-     * swap-in-place keeps concurrent readers on the game thread safe.
+     * Lists every package in three sections — running, stopped, and waiting
+     * for migration — plus the folders discovery rejected. Runs on the
+     * module worker.
      */
-    private static Map<String, Boolean> mutableAutoload() {
-        return options.autoload instanceof java.util.LinkedHashMap<String, Boolean>
-                ? options.autoload : new java.util.LinkedHashMap<>(options.autoload);
-    }
-
-    /** One-line digest of the discovered scripts, optionally filtered by type. */
-    private static String describeScripts(ScriptCategory category) {
+    private static String describePackages() {
         modules.discover();
-        var lines = new java.util.ArrayList<String>();
         List<ScriptEntry> entries = modules.entries().stream()
-                .filter(e -> category == null || e.category() == category)
                 .sorted(java.util.Comparator.comparing(ScriptEntry::packageId))
                 .toList();
+        List<String> running = new java.util.ArrayList<>();
+        List<String> stopped = new java.util.ArrayList<>();
+        List<String> waiting = new java.util.ArrayList<>();
         for (ScriptEntry entry : entries) {
-            // The package id is what every script command takes, and it stays
+            // The package id is what every command takes, and it stays
             // unambiguous when two authors share a bare name.
             String id = entry.id();
-            String state = entryState(id);
-            String key = entry.category() == ScriptCategory.KEYPRESS
-                    ? entry.effectiveKey(options.keybinds) : "";
-            lines.add("  " + Msg.name(id) + " "
-                    + Msg.dim("[" + entry.category().dirName() + "] "
-                            + UiText.tr("neomacros.ui.state.version",
-                                    entry.manifest().version(), entry.manifest().author()))
-                    + (key.isEmpty() ? "" : "  " + Msg.num(key))
-                    + "  " + state);
+            String line = "  " + Msg.name(id) + " "
+                    + Msg.dim(UiText.tr("neomacros.ui.state.version",
+                            entry.manifest().version(), entry.manifest().author()))
+                    + "  " + entryState(id);
+            if (entry.needsMigration()) {
+                waiting.add(line + "  " + Msg.err(UiText.tr("neomacros.cmd.needs_migration")));
+            } else if (modules.loaded(id).isPresent()) {
+                running.add(line);
+            } else {
+                stopped.add(line);
+            }
         }
-        if (entries.isEmpty()) {
-            lines.add("  " + Msg.dim(UiText.tr("neomacros.cmd.none")));
+        var lines = new java.util.ArrayList<String>();
+        section(lines, "neomacros.cmd.list.running", running);
+        section(lines, "neomacros.cmd.list.stopped", stopped);
+        section(lines, "neomacros.cmd.list.needs_migration", waiting);
+        if (!waiting.isEmpty()) {
+            lines.add("  " + Msg.dim(UiText.tr("neomacros.cmd.migrate_hint")));
         }
         for (ink.tuanzi.neomacros.core.module.ScriptLoadError error : modules.errors()) {
             lines.add("  " + UiText.tr("neomacros.cmd.invalid_folder",
@@ -1586,14 +1518,65 @@ public final class NeoMacrosFabric implements ClientModInitializer {
         return String.join("\n", lines);
     }
 
-    /** The localized run-state word for one script (loaded/stopped/disabled), by package id. */
+    /** One list section: its heading and its lines (the "(none)" line when empty). */
+    private static void section(List<String> out, String heading, List<String> lines) {
+        out.add(Msg.name(UiText.tr(heading)) + " " + Msg.dim("(" + lines.size() + ")"));
+        if (lines.isEmpty()) {
+            out.add("  " + Msg.dim(UiText.tr("neomacros.cmd.none")));
+        } else {
+            out.addAll(lines);
+        }
+    }
+
+    /** The localized run-state word for one package (loaded/stopped/disabled), by package id. */
     private static String entryState(String id) {
-        if (!options.autoload.getOrDefault(id, true)) {
+        if (!activation.isActive(id)) {
             return "§8" + UiText.tr("neomacros.ui.state.disabled") + "§r";
         }
         return modules.loaded(id).isPresent()
                 ? Msg.ok(UiText.tr("neomacros.ui.state.loaded"))
                 : Msg.dim(UiText.tr("neomacros.ui.state.stopped"));
+    }
+
+    /**
+     * {@code /neomacros migrate <package> [confirm]}: the plan's notes, or —
+     * with {@code confirm} — the migration itself, through the same code
+     * the editor calls. Runs on the module worker.
+     */
+    private static void migrateCommand(
+            CommandContext<net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource> ctx,
+            String target, boolean apply) {
+        ModuleWorker.execute(() -> {
+            Optional<ScriptEntry> resolved = resolveScript(target);
+            if (resolved.isEmpty()) {
+                feedback(ctx, "neomacros.cmd.unknown_script", Msg.name(target));
+                return;
+            }
+            String id = resolved.get().id();
+            try {
+                if (!apply) {
+                    var plan = webRuntime.migrationPlan(id);
+                    if (!plan.applicable()) {
+                        feedbackText(ctx, UiText.tr("neomacros.cmd.migrate_not_applicable",
+                                Msg.name(id), Msg.err(plan.reason())));
+                        plan.notes().forEach(note -> feedbackText(ctx, "  - " + Msg.dim(note)));
+                        feedbackText(ctx, "  " + Msg.dim(UiText.tr("neomacros.cmd.migrate_manual")));
+                        return;
+                    }
+                    feedbackText(ctx, UiText.tr("neomacros.cmd.migrate_plan", Msg.name(id),
+                            Msg.name(plan.lifecycle().name().toLowerCase(java.util.Locale.ROOT))));
+                    plan.notes().forEach(note -> feedbackText(ctx, "  - " + Msg.dim(note)));
+                    feedbackText(ctx, "  " + UiText.tr("neomacros.cmd.migrate_confirm", Msg.name(id)));
+                    return;
+                }
+                var result = webRuntime.applyMigration(id);
+                feedback(ctx, "neomacros.cmd.migrated", Msg.name(id), Msg.name(result.backupDir()));
+                result.notes().forEach(note -> feedbackText(ctx, "  - " + Msg.dim(note)));
+            } catch (ink.tuanzi.neomacros.fabric.web.http.ApiError e) {
+                feedbackText(ctx, UiText.tr("neomacros.cmd.migrate_failed",
+                        Msg.name(id), Msg.err(e.getMessage())));
+            }
+        });
     }
 
     /** Config bridge for the optional Cloth settings screen. */

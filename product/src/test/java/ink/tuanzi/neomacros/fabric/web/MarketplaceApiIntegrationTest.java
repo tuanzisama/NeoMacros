@@ -84,6 +84,8 @@ class MarketplaceApiIntegrationTest {
     private String privSha;
     private byte[] badIdTar;
     private String badIdSha;
+    /** An archive that predates the package model (a neomacro.yml and a startup export). */
+    private byte[] oldFormatTar;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -155,68 +157,90 @@ class MarketplaceApiIntegrationTest {
 
     private void buildFixturesAndRemoteServers() throws Exception {
         hudV1Tar = TarGzPackageExtractor.createTarGz(Map.of(
-                "tuanzi.coord_hud/neomacro.yml", """
-                        package_id: tuanzi.coord_hud
-                        name: coord_hud
-                        version: 1.0.0
-                        author: tuanzi
-                        permissions: [net]
-                        config:
-                          service:
-                            lifecycle: always
+                "tuanzi.coord_hud/neomacro.json", """
+                        {
+                          "package_id": "tuanzi.coord_hud",
+                          "name": "coord_hud",
+                          "version": "1.0.0",
+                          "author": "tuanzi",
+                          "description": "Shows coordinates on the HUD",
+                          "permissions": ["net"],
+                          "lifecycle": "always"
+                        }
                         """.getBytes(StandardCharsets.UTF_8),
-                "tuanzi.coord_hud/index.js", "export function startup() { neo.chat.log('v1'); }\n"
+                "tuanzi.coord_hud/index.js", "export function onLoad() { neo.chat.log('v1'); }\n"
                         .getBytes(StandardCharsets.UTF_8),
                 "tuanzi.coord_hud/README.md", "# Coord HUD\nShows coordinates.\n"
                         .getBytes(StandardCharsets.UTF_8)));
         hudV1Sha = TarGzPackageExtractor.sha256Hex(hudV1Tar);
 
         hudV2Tar = TarGzPackageExtractor.createTarGz(Map.of(
-                "neomacro.yml", """
-                        package_id: tuanzi.coord_hud
-                        name: coord_hud
-                        version: 1.2.0
-                        author: tuanzi
-                        permissions: [net]
-                        config:
-                          service:
-                            lifecycle: always
+                "neomacro.json", """
+                        {
+                          "package_id": "tuanzi.coord_hud",
+                          "name": "coord_hud",
+                          "version": "1.2.0",
+                          "author": "tuanzi",
+                          "description": "Shows coordinates on the HUD",
+                          "permissions": ["net"],
+                          "lifecycle": "always"
+                        }
                         """.getBytes(StandardCharsets.UTF_8),
-                "index.js", "export function startup() { neo.chat.log('v2'); }\n"
+                "index.js", "export function onLoad() { neo.chat.log('v2'); }\n"
                         .getBytes(StandardCharsets.UTF_8)));
         hudV2Sha = TarGzPackageExtractor.sha256Hex(hudV2Tar);
 
         privTar = TarGzPackageExtractor.createTarGz(Map.of(
-                "neomacro.yml", """
-                        package_id: corp.helper
-                        name: helper
-                        version: 1.0.0
-                        author: corp
-                        config:
-                          keypress:
-                            on: keypress
-                            key_code: key.keyboard.h
+                "neomacro.json", """
+                        {
+                          "package_id": "corp.helper",
+                          "name": "helper",
+                          "version": "1.0.0",
+                          "author": "corp",
+                          "lifecycle": "world"
+                        }
                         """.getBytes(StandardCharsets.UTF_8),
-                "index.js", "export function startup() {}\n".getBytes(StandardCharsets.UTF_8)));
+                "index.js", "export function onLoad() {}\n".getBytes(StandardCharsets.UTF_8)));
         privSha = TarGzPackageExtractor.sha256Hex(privTar);
 
         badIdTar = TarGzPackageExtractor.createTarGz(Map.of(
-                "neomacro.yml", """
-                        package_id: evil.wrong_id
-                        name: wrong_id
-                        version: 1.0.0
-                        author: evil
+                "neomacro.json", """
+                        {
+                          "package_id": "evil.wrong_id",
+                          "name": "wrong_id",
+                          "version": "1.0.0",
+                          "author": "evil"
+                        }
                         """.getBytes(StandardCharsets.UTF_8),
-                "index.js", "export function startup() {}\n".getBytes(StandardCharsets.UTF_8)));
+                "index.js", "export function onLoad() {}\n".getBytes(StandardCharsets.UTF_8)));
         badIdSha = TarGzPackageExtractor.sha256Hex(badIdTar);
 
         // External CDN server on a DIFFERENT port (different origin) to prove private headers do NOT leak.
+        oldFormatTar = TarGzPackageExtractor.createTarGz(Map.of(
+                "neomacro.yml", """
+                        package_id: old.format
+                        name: format
+                        version: 1.0.0
+                        author: old
+                        category: keypress
+                        config:
+                          keypress:
+                            key_code: key.keyboard.k
+                        """.getBytes(StandardCharsets.UTF_8),
+                "index.js", "export function startup() {}\n".getBytes(StandardCharsets.UTF_8)));
+
         externalCdn = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 4);
         externalCdn.createContext("/cdn/corp.helper-1.0.0.tar.gz", ex -> {
             cdnReceivedAuth.set(ex.getRequestHeaders().getFirst("Authorization"));
             ex.getResponseHeaders().set("Content-Type", "application/gzip");
             ex.sendResponseHeaders(200, privTar.length);
             ex.getResponseBody().write(privTar);
+            ex.close();
+        });
+        externalCdn.createContext("/cdn/old.format-1.0.0.tar.gz", ex -> {
+            ex.getResponseHeaders().set("Content-Type", "application/gzip");
+            ex.sendResponseHeaders(200, oldFormatTar.length);
+            ex.getResponseBody().write(oldFormatTar);
             ex.close();
         });
         externalCdn.start();
@@ -421,7 +445,7 @@ class MarketplaceApiIntegrationTest {
 
         // 10. Simulate user editing index.js locally -> update returns 409 local_modified
         Files.writeString(macrosRoot.resolve("tuanzi.coord_hud/index.js"),
-                "export function startup() { neo.chat.log('local edit'); }\n");
+                "export function onLoad() { neo.chat.log('local edit'); }\n");
         options.autoload = new LinkedHashMap<>(Map.of("tuanzi.coord_hud", false));
         config.save();
 
@@ -459,9 +483,15 @@ class MarketplaceApiIntegrationTest {
         // 14. Direct URL install detects unmanaged local package_conflict (409) and allows overwrite
         Path unmanaged = macrosRoot.resolve("corp.helper");
         Files.createDirectories(unmanaged);
-        Files.writeString(unmanaged.resolve("neomacro.yml"),
-                "package_id: corp.helper\nname: helper\nversion: 0.1.0\nauthor: corp\nconfig:\n  keypress: {}\n");
-        Files.writeString(unmanaged.resolve("index.js"), "export function startup() {}\n");
+        Files.writeString(unmanaged.resolve("neomacro.json"), """
+                {
+                  "package_id": "corp.helper",
+                  "name": "helper",
+                  "version": "0.1.0",
+                  "author": "corp"
+                }
+                """);
+        Files.writeString(unmanaged.resolve("index.js"), "export function onLoad() {}\n");
 
         String directUrl = "http://127.0.0.1:" + externalCdn.getAddress().getPort()
                 + "/cdn/corp.helper-1.0.0.tar.gz";
@@ -477,6 +507,25 @@ class MarketplaceApiIntegrationTest {
 
         // 15. Delete broken custom source succeeds (204)
         assertEquals(204, signed("DELETE", "/api/v1/marketplace/sources/" + brokenId, new byte[0]).statusCode());
+
+        // 16. An old-format archive installs, is listed as needing migration, and never loads
+        String oldUrl = "http://127.0.0.1:" + externalCdn.getAddress().getPort()
+                + "/cdn/old.format-1.0.0.tar.gz";
+        HttpResponse<String> oldInstall = signed("POST", "/api/v1/marketplace/install-url",
+                jsonBytes(Map.of("url", oldUrl, "sha256",
+                        TarGzPackageExtractor.sha256Hex(oldFormatTar))));
+        assertEquals(200, oldInstall.statusCode(), oldInstall.body());
+        JsonObject oldView = JsonParser.parseString(oldInstall.body()).getAsJsonObject()
+                .getAsJsonObject("macro");
+        assertEquals("old.format", oldView.get("id").getAsString());
+        assertEquals("legacy_manifest", oldView.get("compat").getAsString());
+        assertFalse(oldView.get("running").getAsBoolean(),
+                "a package that predates the package model is never loaded");
+        assertEquals("keypress", oldView.getAsJsonObject("legacy").get("kind").getAsString());
+        // The installer wrote the archive as it is: no silent rewrite.
+        assertTrue(Files.exists(macrosRoot.resolve("old.format/neomacro.yml")));
+        assertFalse(Files.exists(macrosRoot.resolve("old.format/neomacro.json")));
+        assertEquals(409, signed("POST", "/api/v1/macros/old.format/enable", new byte[0]).statusCode());
     }
 
     private HttpResponse<String> signed(String method, String pathWithQuery, byte[] body) throws Exception {

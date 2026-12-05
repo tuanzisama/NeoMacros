@@ -1,24 +1,42 @@
 package ink.tuanzi.neomacros.fabric.web;
 
+import ink.tuanzi.neomacros.core.api.KeybindRegistryStore;
 import ink.tuanzi.neomacros.core.config.ConfigManager;
 import ink.tuanzi.neomacros.core.config.CoreOptions;
+import ink.tuanzi.neomacros.core.module.ActivationTable;
+import ink.tuanzi.neomacros.core.module.ConfigVersionTable;
+import ink.tuanzi.neomacros.core.module.LifecycleHook;
 import ink.tuanzi.neomacros.core.module.LoadedModule;
 import ink.tuanzi.neomacros.core.module.ModuleManager;
+import ink.tuanzi.neomacros.core.module.PackageCompat;
+import ink.tuanzi.neomacros.core.module.RuntimeRegistry;
 import ink.tuanzi.neomacros.core.module.ScriptEntry;
 import ink.tuanzi.neomacros.core.module.ScriptMeta;
-import ink.tuanzi.neomacros.core.module.manifest.ScriptCategory;
+import ink.tuanzi.neomacros.core.module.legacy.LegacyManifestParser;
+import ink.tuanzi.neomacros.core.module.legacy.LegacyManifestParser.LegacyFacts;
+import ink.tuanzi.neomacros.core.module.legacy.LegacyManifestParser.LegacyPackage;
+import ink.tuanzi.neomacros.core.module.legacy.LegacyMigrator;
+import ink.tuanzi.neomacros.core.module.manifest.MacroManifest;
+import ink.tuanzi.neomacros.core.module.manifest.ManifestParser;
 import ink.tuanzi.neomacros.core.runtime.ScriptError;
 import ink.tuanzi.neomacros.core.thread.MainThreadScheduler;
 import ink.tuanzi.neomacros.fabric.web.auth.Nm1Verifier;
 import ink.tuanzi.neomacros.fabric.web.http.ApiError;
 import ink.tuanzi.neomacros.fabric.web.json.Jsons;
 import ink.tuanzi.neomacros.fabric.web.sse.PanelEvents;
+import ink.tuanzi.neomacros.fabric.web.v1.DependencyView;
+import ink.tuanzi.neomacros.fabric.web.v1.EventSubscriptionView;
 import ink.tuanzi.neomacros.fabric.web.v1.FilesResponse;
+import ink.tuanzi.neomacros.fabric.web.v1.KeybindingView;
+import ink.tuanzi.neomacros.fabric.web.v1.KeybindsResponse;
 import ink.tuanzi.neomacros.fabric.web.v1.LocatedError;
-import ink.tuanzi.neomacros.fabric.web.v1.MacroCategory;
+import ink.tuanzi.neomacros.fabric.web.v1.MacroCompat;
 import ink.tuanzi.neomacros.fabric.web.v1.MacroLifecycle;
 import ink.tuanzi.neomacros.fabric.web.v1.MacroView;
 import ink.tuanzi.neomacros.fabric.web.v1.Meta;
+import ink.tuanzi.neomacros.fabric.web.v1.MigrationPlan;
+import ink.tuanzi.neomacros.fabric.web.v1.MigrationResult;
+import ink.tuanzi.neomacros.fabric.web.v1.RuntimePackage;
 import ink.tuanzi.neomacros.fabric.web.v1.ServerInfo;
 import ink.tuanzi.neomacros.fabric.web.v1.StateSnapshot;
 
@@ -29,6 +47,8 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -42,6 +62,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -72,7 +93,17 @@ public final class WebRuntime implements PanelBackend, GameRunner,
             ink.tuanzi.neomacros.core.module.manifest.MacroManifest.SLUG_PATTERN;
 
     /** The manifest file that always heads the folder listing. */
-    private static final String MANIFEST_FILE = "neomacro.yml";
+    private static final String MANIFEST_FILE = ManifestParser.FILE_NAME;
+
+    /** The pre-0.9 manifest: protected like the manifest until the package is migrated. */
+    private static final String LEGACY_MANIFEST_FILE = ManifestParser.LEGACY_FILE_NAME;
+
+    /** The folder (below the config directory) the pre-migration originals are kept in. */
+    private static final String MIGRATION_BACKUP_DIR = "migration-backup";
+
+    /** File-system-safe timestamp of one backup folder. */
+    private static final DateTimeFormatter BACKUP_STAMP =
+            DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS");
 
     private final ModuleManager modules;
     private final CoreOptions options;
@@ -83,6 +114,18 @@ public final class WebRuntime implements PanelBackend, GameRunner,
     private final String modVersion;
     private final String gameVersion;
     private final ink.tuanzi.neomacros.core.task.TaskRegistry tasks;
+    /** Which packages the host may load on its own, and why one is off. */
+    private final ActivationTable activation;
+    /** The last successfully loaded version of each package (drives onInstall / onUpdate). */
+    private final ConfigVersionTable versions;
+    /** Every key binding packages registered, remembered across sessions. */
+    private final KeybindRegistryStore keybindRegistry;
+    /** What the loaded packages registered right now. */
+    private final RuntimeRegistry runtimeRegistry;
+    /** The key the vanilla controls menu currently holds for a mapping name; null when it cannot be read. */
+    private final Function<String, String> vanillaKey;
+    /** Where the migration keeps the originals of a package it rewrites. */
+    private final Path migrationBackupRoot;
     private final Map<String, LocatedError> lastErrors = new ConcurrentHashMap<>();
     private volatile Supplier<ServerInfo> serverInfo = () -> new ServerInfo(0, 0, "loopback");
     private volatile ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService marketplaceService;
@@ -90,11 +133,36 @@ public final class WebRuntime implements PanelBackend, GameRunner,
     /** Folders whose watch-scan changes are panel-caused (echo suppression). */
     private final Set<Path> suppressDiskEvents = new HashSet<>();
 
-    /** Creates the backend over the live module manager and options. */
+    /**
+     * Creates the backend over the live module manager and options, with a
+     * keybind registry that is not persisted and no vanilla key lookup
+     * (tests and harnesses without a controls menu).
+     */
     public WebRuntime(ModuleManager modules, CoreOptions options, ConfigManager configManager,
                       Path macrosDir, MainThreadScheduler mainThread, PanelEvents events,
                       String modVersion, String gameVersion,
                       ink.tuanzi.neomacros.core.task.TaskRegistry tasks) {
+        this(modules, options, configManager, macrosDir, mainThread, events, modVersion, gameVersion,
+                tasks, KeybindRegistryStore.inMemory(), name -> null,
+                macrosDir.toAbsolutePath().normalize().resolveSibling(MIGRATION_BACKUP_DIR));
+    }
+
+    /**
+     * Creates the backend over the live module manager and options.
+     *
+     * @param keybindRegistry     the persisted keybind registry
+     * @param vanillaKey          reads the key a vanilla mapping name is currently
+     *                            on (the migration writes the key the player
+     *                            actually used); null when it cannot be read
+     * @param migrationBackupRoot where the originals of a migrated package go
+     */
+    public WebRuntime(ModuleManager modules, CoreOptions options, ConfigManager configManager,
+                      Path macrosDir, MainThreadScheduler mainThread, PanelEvents events,
+                      String modVersion, String gameVersion,
+                      ink.tuanzi.neomacros.core.task.TaskRegistry tasks,
+                      KeybindRegistryStore keybindRegistry,
+                      Function<String, String> vanillaKey,
+                      Path migrationBackupRoot) {
         this.modules = modules;
         this.options = options;
         this.configManager = configManager;
@@ -104,6 +172,17 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         this.modVersion = modVersion;
         this.gameVersion = gameVersion;
         this.tasks = tasks;
+        this.keybindRegistry = keybindRegistry;
+        this.vanillaKey = vanillaKey;
+        this.migrationBackupRoot = migrationBackupRoot;
+        Runnable persist = () -> {
+            if (configManager != null) {
+                configManager.save();
+            }
+        };
+        this.activation = new ActivationTable(options, persist);
+        this.versions = new ConfigVersionTable(options, persist);
+        this.runtimeRegistry = new RuntimeRegistry(modules, keybindRegistry);
         this.memoryCenter = new ink.tuanzi.neomacros.fabric.web.memory.MemoryCenter(
                 modules, tasks, options);
         // Task feed: every registry change broadcasts to the panel (the
@@ -126,7 +205,7 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         this.serverInfo = serverInfo;
     }
 
-    /** Wires the marketplace service so macro move/delete events keep provenance in sync. */
+    /** Wires the marketplace service so macro deletes keep the install records in sync. */
     public void marketplace(ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService marketplace) {
         this.marketplaceService = marketplace;
     }
@@ -227,7 +306,7 @@ public final class WebRuntime implements PanelBackend, GameRunner,
 
     @Override
     public Meta meta() {
-        return new Meta(List.of(1), modVersion, gameVersion, channelName());
+        return new Meta(List.of(1), Meta.CONTRACT, modVersion, gameVersion, channelName());
     }
 
     /** The build channel (release|dev|canary|local), derived from the stamped version. */
@@ -259,19 +338,24 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         ScriptEntry entry = resolve(id)
                 .orElseThrow(() -> ApiError.notFound("unknown macro: " + id));
         String key = entry.id();
+        // Stopping, and the file API below, stay open for a package that
+        // waits for its migration: the migration itself writes through them.
+        boolean loads = switch (action) {
+            case "enable", "start", "reload" -> true;
+            default -> false;
+        };
+        if (loads && entry.needsMigration()) {
+            throw needsMigration(key);
+        }
         switch (action) {
             case "enable" -> {
-                options.autoload = mutable(options.autoload);
-                options.autoload.put(key, true);
-                configManager.save();
+                activation.activate(key);
                 if (modules.loaded(key).isEmpty()) {
                     modules.loadById(key);
                 }
             }
             case "disable" -> {
-                options.autoload = mutable(options.autoload);
-                options.autoload.put(key, false);
-                configManager.save();
+                activation.deactivate(key, ActivationTable.USER);
                 modules.unload(key);
             }
             case "start" -> {
@@ -291,6 +375,26 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         }
         broadcastState(entry);
         return view(entry);
+    }
+
+    /** The 409 a load action on a package that waits for its migration answers. */
+    private static ApiError needsMigration(String id) {
+        return new ApiError(409, "needs_migration", "'" + id + "' predates the package model and"
+                + " was not loaded: migrate it first (GET /api/v1/macros/" + id + "/migration)");
+    }
+
+    @Override
+    public RuntimePackage runtimePackage(String id) {
+        ScriptEntry entry = resolve(id)
+                .orElseThrow(() -> ApiError.notFound("unknown macro: " + id));
+        return runtimeRegistry.packageState(entry.id()).map(WebRuntime::toRuntimePackage)
+                .orElseThrow(() -> ApiError.notFound("unknown macro: " + id));
+    }
+
+    @Override
+    public KeybindsResponse keybinds() {
+        return new KeybindsResponse(runtimeRegistry.keybindings().stream()
+                .map(WebRuntime::toKeybindingView).toList());
     }
 
     @Override
@@ -373,7 +477,7 @@ public final class WebRuntime implements PanelBackend, GameRunner,
             }
             LoadedModule module = modules.loaded(target)
                     .orElseThrow(() -> ApiError.notFound("the macro '" + target + "' is not loaded"));
-            return new EvalExecution(module.meta().name(), module.evaluate(expression));
+            return new EvalExecution(module.id(), module.evaluate(expression));
         } catch (ink.tuanzi.neomacros.core.runtime.EvalTimeoutError e) {
             throw new ApiError(504, "eval_timeout", e.getMessage());
         } catch (ScriptError e) {
@@ -430,10 +534,15 @@ public final class WebRuntime implements PanelBackend, GameRunner,
             throw new ApiError(500, ApiError.INTERNAL,
                     "cannot list the macro folder: " + e.getMessage());
         }
-        files.sort(Comparator.comparing((String file) -> !file.equals(MANIFEST_FILE))
+        // The manifest heads the list, the pre-0.9 one too until it is migrated.
+        files.sort(Comparator.comparing((String file) -> !isManifestName(file))
                 .thenComparing(Comparator.naturalOrder()));
         dirs.sort(Comparator.naturalOrder());
         return new FilesResponse(List.copyOf(files), List.copyOf(dirs));
+    }
+
+    private static boolean isManifestName(String fileName) {
+        return MANIFEST_FILE.equals(fileName) || LEGACY_MANIFEST_FILE.equals(fileName);
     }
 
     @Override
@@ -582,10 +691,37 @@ public final class WebRuntime implements PanelBackend, GameRunner,
                 "refusing to operate outside a macro folder"));
     }
 
-    /** Rejects the macro's manifest as a delete or move source/target. */
-    private static void rejectManifestPath(Path target, Path folder, String action) {
+    /**
+     * Rejects the package manifest as a delete or move source/target. The
+     * pre-0.9 manifest is protected as well — but only while it is the only
+     * one: removing it first would leave a package without a manifest, which
+     * becomes an error entry the file API cannot write into. Once a current
+     * {@code neomacro.json} sits beside it, it may go (the migration does
+     * that itself).
+     */
+    private void rejectManifestPath(Path target, Path folder, String action) {
         if (target.equals(folder.resolve(MANIFEST_FILE))) {
             throw ApiError.forbidden("the macro manifest is protected (cannot " + action + ")");
+        }
+        if (target.equals(folder.resolve(LEGACY_MANIFEST_FILE)) && !hasCurrentManifest(folder)) {
+            throw ApiError.forbidden("the old manifest is protected while it is the only one"
+                    + " (cannot " + action + "); migrate the package, or write a "
+                    + MANIFEST_FILE + " first");
+        }
+    }
+
+    /** Whether the folder holds a current {@code neomacro.json} (strict, no old behavior fields). */
+    private static boolean hasCurrentManifest(Path folder) {
+        Path json = folder.resolve(MANIFEST_FILE);
+        if (!Files.isRegularFile(json)) {
+            return false;
+        }
+        try {
+            String text = Files.readString(json, StandardCharsets.UTF_8);
+            return !LegacyManifestParser.hasLegacyFields(
+                    ManifestParser.readDocument(text, MANIFEST_FILE));
+        } catch (IOException | RuntimeException e) {
+            return false;
         }
     }
 
@@ -669,12 +805,8 @@ public final class WebRuntime implements PanelBackend, GameRunner,
     }
 
     @Override
-    public MacroView createMacro(String category, String author, String name, String description) {
-        ScriptCategory parsed = ScriptCategory.fromDirName(category == null ? "" : category);
-        if (parsed == null) {
-            throw ApiError.unprocessable(
-                    "unknown category '" + category + "' (keypress, event, services)");
-        }
+    public MacroView createMacro(String author, String name, String description, String lifecycle) {
+        ScriptMeta.Lifecycle timing = parseLifecycle(lifecycle);
         if (author == null || !NAME_PATTERN.matcher(author).matches()) {
             throw ApiError.unprocessable(
                     "the macro author must be 1-64 characters of [a-z0-9_]");
@@ -683,8 +815,7 @@ public final class WebRuntime implements PanelBackend, GameRunner,
             throw ApiError.unprocessable(
                     "the macro name must be 1-64 characters of [a-z0-9_]");
         }
-        String packageId = ink.tuanzi.neomacros.core.module.manifest.MacroManifest
-                .expectedPackageId(author, name);
+        String packageId = MacroManifest.expectedPackageId(author, name);
         // The package id is the only uniqueness key: another author may
         // already ship a package with the same bare name.
         boolean duplicate = modules.discover().stream()
@@ -694,29 +825,32 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         if (duplicate || Files.exists(folder)) {
             throw ApiError.conflict("a package '" + packageId + "' already exists");
         }
+        String cleanDescription = description == null ? "" : oneLine(description);
+        MacroManifest manifest = new MacroManifest(packageId, name, "0.0.1", author,
+                cleanDescription, "", "", "", "", Map.of(), timing, Map.of(), Map.of(),
+                MacroManifest.Engines.EMPTY, List.of(), List.of());
         try {
             Files.createDirectories(folder);
-            StringBuilder manifest = new StringBuilder();
-            manifest.append("package_id: ").append(yamlQuote(packageId)).append('\n');
-            manifest.append("name: ").append(yamlQuote(name)).append('\n');
-            manifest.append("version: ").append(yamlQuote("0.0.1")).append('\n');
-            manifest.append("author: ").append(yamlQuote(author)).append('\n');
-            manifest.append("category: ").append(yamlQuote(parsed.dirName())).append('\n');
-            if (description != null && !description.isBlank()) {
-                manifest.append("description: ").append(yamlQuote(oneLine(description)))
-                        .append('\n');
-            }
-            manifest.append(scaffoldConfig(parsed));
-            Files.writeString(folder.resolve("neomacro.yml"), manifest.toString());
+            Files.writeString(folder.resolve(MANIFEST_FILE), manifest.toJson(), StandardCharsets.UTF_8);
             Files.writeString(folder.resolve("index.js"), String.join("\n",
-                    "// Entry script: NeoMacros invokes startup(...) per trigger -",
-                    "// once at activation for services, and once per key press /",
-                    "// event occurrence for the other categories.",
+                    "// " + name + ": a NeoMacros package.",
+                    "//",
+                    "// The top level runs once when the package loads. It is the",
+                    "// place for imports and definitions, and for anything that is",
+                    "// safe to run when another package imports this one.",
+                    "// Activation - key bindings, event subscriptions, background",
+                    "// tasks, initial state - belongs in onLoad: the host calls it",
+                    "// after every load and does not wait for it.",
                     "",
-                    "export function startup(ev) {",
-                    "  neo.chat.log('" + name + " started', ev);",
+                    "/** Called after the package loaded, on every load; not awaited. */",
+                    "export function onLoad() {",
+                    "  neo.chat.log('" + name + " loaded');",
                     "}",
-                    ""));
+                    "",
+                    "/** Called when the package unloads, before the host releases what it registered. */",
+                    "export function onUnload() {",
+                    "}",
+                    ""), StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new ApiError(500, ApiError.INTERNAL,
                     "cannot create the macro folder: " + e.getMessage());
@@ -729,51 +863,17 @@ public final class WebRuntime implements PanelBackend, GameRunner,
                         "the scaffold was written but the macro did not parse")));
     }
 
-    @Override
-    public MacroView moveMacro(String from, String to) {
-        ScriptCategory target = ScriptCategory.fromDirName(to == null ? "" : to);
-        if (target == null) {
-            throw ApiError.unprocessable(
-                    "unknown category '" + to + "' (keypress, event, services)");
-        }
-        ScriptEntry entry = resolve(from)
-                .orElseThrow(() -> ApiError.notFound("unknown macro: " + from));
-        if (entry.category() == target) {
-            return view(entry);
-        }
-        String id = entry.id();
-        String packageId = entry.packageId();
-        Path root = macrosDir.toAbsolutePath().normalize();
-        Path folder = entry.folder().toAbsolutePath().normalize();
-        if (!folder.getParent().normalize().equals(root.normalize())) {
-            throw ApiError.forbidden("refusing to rewrite outside the macros root");
-        }
-        if (modules.loaded(id).isPresent()) {
-            modules.unload(id);
+    /** The requested load timing of a scaffold; {@code world} when none was asked for. */
+    private static ScriptMeta.Lifecycle parseLifecycle(String lifecycle) {
+        if (lifecycle == null || lifecycle.isBlank()) {
+            return ScriptMeta.Lifecycle.WORLD;
         }
         try {
-            // A type change is a manifest rewrite: the flat folder stays in
-            // place and the config block regenerates for the target type.
-            Files.writeString(folder.resolve("neomacro.yml"),
-                    rewriteManifestFor(entry.manifest(), target));
-            Files.deleteIfExists(folder.resolve("neomacro.json"));
-        } catch (IOException e) {
-            throw new ApiError(500, ApiError.INTERNAL,
-                    "cannot rewrite the macro manifest: " + e.getMessage());
+            return ScriptMeta.Lifecycle.valueOf(lifecycle.strip().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw ApiError.unprocessable("unknown lifecycle '" + lifecycle
+                    + "' (always, world, manual)");
         }
-        // The package-id-keyed autoload/keybinds state is unaffected; the scan
-        // re-parses the manifest with its new category.
-        MacroView moved = runScanSuppressing(folder, () -> modules.discover().stream()
-                .filter(fresh -> fresh.packageId().equals(packageId))
-                .findFirst()
-                .map(this::view)
-                .orElseThrow(() -> new ApiError(500, ApiError.INTERNAL,
-                        "the macro type changed but it did not re-parse as '" + to + "'")));
-        var market = marketplaceService;
-        if (market != null) {
-            market.onMacroMoved(packageId, target.dirName());
-        }
-        return moved;
     }
 
     @Override
@@ -796,11 +896,20 @@ public final class WebRuntime implements PanelBackend, GameRunner,
             modules.unload(key);
         }
         deleteTree(folder);
-        options.autoload = mutable(options.autoload);
-        options.autoload.remove(key);
-        options.keybinds = mutable(options.keybinds);
-        options.keybinds.remove(key);
-        configManager.save();
+        // Everything the host remembered about the package goes with it: the
+        // activation, the pre-0.9 key override, the key bindings (so the
+        // next start pre-registers none), and the recorded version (a
+        // reinstall is an onInstall again).
+        boolean hadOverride = options.keybinds.containsKey(packageId);
+        if (hadOverride) {
+            options.keybinds = without(options.keybinds, packageId);
+        }
+        activation.forget(packageId);
+        keybindRegistry.forgetPackage(packageId);
+        versions.forget(packageId);
+        if (hadOverride && configManager != null) {
+            configManager.save();
+        }
         clearError(key);
         runScanSuppressing(folder, () -> null);
         var market = marketplaceService;
@@ -809,11 +918,17 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         }
     }
 
+    /** The map without one key; the defaults are immutable, so the copy stays. */
+    private static <V> Map<String, V> without(Map<String, V> map, String key) {
+        Map<String, V> next = new LinkedHashMap<>(map);
+        next.remove(key);
+        return next;
+    }
+
     /**
      * Finds the entry a request id refers to. The package id wins; the bare
-     * manifest name and the pre-flatten category-prefixed spellings still
-     * resolve, but a bare-name spelling only while it identifies exactly one
-     * macro (two authors may share a bare name).
+     * manifest name still resolves, but only while it identifies exactly
+     * one package (two authors may share a bare name).
      */
     private Optional<ScriptEntry> resolve(String id) {
         List<ScriptEntry> entries = modules.discover();
@@ -823,22 +938,10 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         if (exact.isPresent()) {
             return exact;
         }
-        List<ScriptEntry> legacy = entries.stream()
-                .filter(entry -> legacyMatches(entry, id))
+        List<ScriptEntry> bare = entries.stream()
+                .filter(entry -> entry.manifest().name().equals(id))
                 .toList();
-        return legacy.size() == 1 ? Optional.of(legacy.get(0)) : Optional.empty();
-    }
-
-    /**
-     * Whether the entry matches a non-canonical request spelling: the bare
-     * manifest name or the pre-flatten category-prefixed forms.
-     */
-    private static boolean legacyMatches(ScriptEntry entry, String id) {
-        String category = entry.category().dirName();
-        return entry.manifest().name().equals(id)
-                || (category + "/" + entry.packageId()).equals(id)
-                || (category + "/" + entry.manifest().name()).equals(id)
-                || (category + ":" + entry.manifest().name()).equals(id);
+        return bare.size() == 1 ? Optional.of(bare.get(0)) : Optional.empty();
     }
 
     /** The macro folder whose directory tree contains the target, if any. */
@@ -932,99 +1035,10 @@ public final class WebRuntime implements PanelBackend, GameRunner,
                 ? etag.substring(1, etag.length() - 1) : etag;
     }
 
-    /** A config map that accepts mutation (defaults are immutable). */
-    private static <K, V> Map<K, V> mutable(Map<K, V> map) {
-        return map instanceof LinkedHashMap<K, V> ? map : new LinkedHashMap<>(map);
-    }
 
-    /** Collapses control characters so a description stays one YAML line. */
+    /** Collapses control characters so a description stays on one line of the scaffold. */
     private static String oneLine(String value) {
         return value.replaceAll("\\p{Cntrl}", " ");
-    }
-
-    /** Double-quotes a YAML scalar with backslash and quote escaping. */
-    private static String yamlQuote(String value) {
-        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
-    }
-
-    /** The per-category {@code config:} block of a scaffolded manifest. */
-    private static String scaffoldConfig(ScriptCategory category) {
-        return switch (category) {
-            case KEYPRESS -> "config:\n  keypress:\n    on: keypress\n";
-            case EVENT -> "config:\n  event:\n    on: [game:start]\n";
-            case SERVICES -> "config:\n  service:\n    lifecycle: always\n";
-        };
-    }
-
-    /**
-     * Regenerates a manifest for its new category after a type change:
-     * identity fields carry over, the declared {@code category} and the
-     * config block are rebuilt for the target type (existing values of the
-     * matching section are kept).
-     */
-    private static String rewriteManifestFor(ink.tuanzi.neomacros.core.module.manifest.MacroManifest manifest,
-                                             ScriptCategory target) {
-        StringBuilder out = new StringBuilder();
-        out.append("package_id: ").append(yamlQuote(manifest.packageId())).append('\n');
-        out.append("name: ").append(yamlQuote(manifest.name())).append('\n');
-        out.append("version: ").append(yamlQuote(manifest.version())).append('\n');
-        out.append("author: ").append(yamlQuote(manifest.author())).append('\n');
-        out.append("category: ").append(yamlQuote(target.dirName())).append('\n');
-        if (!manifest.description().isEmpty()) {
-            out.append("description: ").append(yamlQuote(manifest.description())).append('\n');
-        }
-        if (!manifest.license().isEmpty()) {
-            out.append("license: ").append(yamlQuote(manifest.license())).append('\n');
-        }
-        if (!manifest.homepage().isEmpty()) {
-            out.append("homepage: ").append(yamlQuote(manifest.homepage())).append('\n');
-        }
-        if (!manifest.supportURL().isEmpty()) {
-            out.append("supportURL: ").append(yamlQuote(manifest.supportURL())).append('\n');
-        }
-        if (!manifest.main().isEmpty()) {
-            out.append("main: ").append(yamlQuote(manifest.main())).append('\n');
-        }
-        if (!manifest.permissions().isEmpty()) {
-            out.append("permissions:\n");
-            for (String permission : manifest.permissions()) {
-                out.append("  - ").append(yamlQuote(permission)).append('\n');
-            }
-        }
-        var cfg = manifest.configOrEmpty();
-        out.append("config:\n");
-        switch (target) {
-            case KEYPRESS -> {
-                var keypress = cfg.keypress();
-                out.append("  keypress:\n");
-                out.append("    on: ").append(keypress == null ? "keypress" : keypress.onOrDefault())
-                        .append('\n');
-                if (keypress != null && !keypress.keyCodeOrEmpty().isEmpty()) {
-                    out.append("    key_code: ").append(yamlQuote(keypress.keyCodeOrEmpty()))
-                            .append('\n');
-                }
-                if (keypress != null && !keypress.modifiersOrEmpty().isEmpty()) {
-                    out.append("    modifiers: [")
-                            .append(String.join(", ", keypress.modifiersOrEmpty())).append("]\n");
-                }
-            }
-            case EVENT -> {
-                var event = cfg.event();
-                java.util.List<String> on = event == null || event.onOrEmpty().isEmpty()
-                        ? java.util.List.of("game:start") : event.onOrEmpty();
-                out.append("  event:\n    on: [").append(String.join(", ", on)).append("]\n");
-            }
-            case SERVICES -> {
-                var service = cfg.service();
-                out.append("  service:\n    lifecycle: ").append(service == null || service.lifecycle() == null
-                        ? target.defaultLifecycle().name().toLowerCase(java.util.Locale.ROOT)
-                        : service.lifecycle().name().toLowerCase(java.util.Locale.ROOT)).append('\n');
-                if (service != null && service.autostart() != null) {
-                    out.append("    autostart: ").append(service.autostart()).append('\n');
-                }
-            }
-        }
-        return out.toString();
     }
 
     /** A macros-root-relative forward-slash path. */
@@ -1053,39 +1067,89 @@ public final class WebRuntime implements PanelBackend, GameRunner,
     private void broadcastState(ScriptEntry entry) {
         MacroView snapshot = view(entry);
         events.broadcast("macro:state", Jsons.stringify(new MacroState(
-                snapshot.id(), snapshot.enabled(), snapshot.running(), snapshot.error())));
+                snapshot.id(), snapshot.enabled(), snapshot.running(), snapshot.compat(),
+                snapshot.error())));
     }
 
+    /** The package as the panel sees it right now. */
     private MacroView view(ScriptEntry entry) {
         String key = entry.id();
-        String binding = entry.effectiveKey(options.keybinds);
-        MacroCategory category = MacroCategory.valueOf(entry.category().dirName());
-        MacroLifecycle lifecycle = MacroLifecycle.valueOf(
-                entry.meta().lifecycle().name().toLowerCase(Locale.ROOT));
-        var config = entry.manifest().configOrEmpty();
-        java.util.List<String> on = new ArrayList<>();
-        java.util.List<String> modifiers = new ArrayList<>();
-        if (entry.category() == ScriptCategory.KEYPRESS && config.keypress() != null) {
-            on.add(config.keypress().onOrDefault());
-            modifiers.addAll(config.keypress().modifiersOrEmpty());
-        } else if (config.event() != null) {
-            on.addAll(config.event().onOrEmpty());
-        }
+        Optional<LoadedModule> module = modules.loaded(key);
+        List<KeybindingView> bindings = keybindingsOf(key);
+        MacroView.TriggerSummary triggers = new MacroView.TriggerSummary(
+                bindings.stream().map(KeybindingView::name).toList(),
+                module.map(loaded -> loaded.eventSubscriptions().stream()
+                        .map(ink.tuanzi.neomacros.core.event.Subscription::pattern).sorted().toList())
+                        .orElse(List.of()),
+                module.map(loaded -> loaded.commands().stream().sorted().toList()).orElse(List.of()),
+                module.map(LoadedModule::hooks).map(WebRuntime::hookNames).orElse(List.of()));
+        LegacyFacts legacy = entry.legacy();
+        boolean keypress = legacy != null && legacy.kind() == LegacyManifestParser.Kind.KEYPRESS;
         return new MacroView(
                 entry.id(),
                 entry.packageId(),
-                category,
                 entry.manifest().name(),
                 entry.manifest().version(),
                 entry.manifest().author(),
-                lifecycle,
-                options.autoload.getOrDefault(key, true),
-                modules.loaded(key).isPresent(),
-                binding.isEmpty() ? null : binding,
-                on,
-                modifiers,
+                lifecycleOf(entry.manifest().lifecycleOrDefault()),
+                activation.isActive(key),
+                module.isPresent(),
+                wire(modules.compatOf(entry)),
+                legacy == null ? null : new MacroView.LegacyView(
+                        legacy.kind().token(),
+                        keypress ? legacy.on() : null,
+                        keypress && !legacy.key().isEmpty() ? legacy.key() : null,
+                        keypress ? legacy.modifiers() : List.of(),
+                        legacy.kind() == LegacyManifestParser.Kind.EVENT ? legacy.events() : List.of(),
+                        legacy.kind() == LegacyManifestParser.Kind.SERVICES ? legacy.autostart() : null),
                 entry.manifest().permissions(),
+                entry.manifest().keywords(),
+                triggers,
                 lastErrors.get(key));
+    }
+
+    /** The exported hooks in lifecycle order: the gates first, as the host calls them. */
+    private static List<String> hookNames(java.util.Set<LifecycleHook> hooks) {
+        return hooks.stream().sorted(Comparator.comparingInt(Enum::ordinal))
+                .map(LifecycleHook::export).toList();
+    }
+
+    /** Every key binding the registry remembers for one package, in first-registration order. */
+    private List<KeybindingView> keybindingsOf(String packageId) {
+        return runtimeRegistry.keybindings().stream()
+                .filter(binding -> binding.packageId().equals(packageId))
+                .map(WebRuntime::toKeybindingView)
+                .toList();
+    }
+
+    private static KeybindingView toKeybindingView(RuntimeRegistry.Keybinding binding) {
+        return new KeybindingView(binding.id(), binding.packageId(), binding.name(), binding.key(),
+                binding.on(), binding.modifiers(), binding.label().isEmpty() ? null : binding.label(),
+                binding.attached());
+    }
+
+    private static RuntimePackage toRuntimePackage(RuntimeRegistry.PackageState state) {
+        return new RuntimePackage(
+                state.id(), state.running(), state.hooks(),
+                state.keybindings().stream().map(WebRuntime::toKeybindingView).toList(),
+                state.events().stream().map(subscription -> new EventSubscriptionView(
+                        subscription.pattern(), subscription.wildcard(), subscription.sync())).toList(),
+                state.commands(),
+                state.dependencies().stream().map(WebRuntime::toDependencyView).toList(),
+                state.services().stream().map(WebRuntime::toDependencyView).toList());
+    }
+
+    private static DependencyView toDependencyView(RuntimeRegistry.Dependency dependency) {
+        return new DependencyView(dependency.packageId(), dependency.range(),
+                dependency.url() == null || dependency.url().isEmpty() ? null : dependency.url());
+    }
+
+    private static MacroLifecycle lifecycleOf(ScriptMeta.Lifecycle lifecycle) {
+        return MacroLifecycle.valueOf(lifecycle.name().toLowerCase(Locale.ROOT));
+    }
+
+    private static MacroCompat wire(PackageCompat compat) {
+        return MacroCompat.valueOf(compat.name().toLowerCase(Locale.ROOT));
     }
 
     @Override
@@ -1128,11 +1192,7 @@ public final class WebRuntime implements PanelBackend, GameRunner,
 
     @Override
     public List<ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro> localMacros() {
-        return modules.discover().stream()
-                .map(entry -> new ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro(
-                        entry.id(), entry.packageId(), entry.manifest().name(),
-                        entry.category().dirName(), entry.folder()))
-                .toList();
+        return modules.discover().stream().map(WebRuntime::toLocalMacro).toList();
     }
 
     /** The local macro with the given package id (the package id is the only identity key). */
@@ -1142,16 +1202,19 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         return modules.discover().stream()
                 .filter(entry -> entry.packageId().equals(packageId))
                 .findFirst()
-                .map(entry -> new ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro(
-                        entry.id(), entry.packageId(), entry.manifest().name(),
-                        entry.category().dirName(), entry.folder()));
+                .map(WebRuntime::toLocalMacro);
+    }
+
+    private static ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro toLocalMacro(
+            ScriptEntry entry) {
+        return new ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro(
+                entry.id(), entry.packageId(), entry.manifest().name(), entry.folder());
     }
 
     @Override
     public MacroView commitStagedPackage(
             Path stagingDir,
-            ScriptCategory category,
-            ink.tuanzi.neomacros.core.module.manifest.MacroManifest manifest,
+            MacroManifest manifest,
             boolean enabled,
             boolean isUpdate,
             ink.tuanzi.neomacros.fabric.marketplace.MarketplaceService.LocalMacro replacing) {
@@ -1197,12 +1260,14 @@ public final class WebRuntime implements PanelBackend, GameRunner,
                     "cannot commit installed script package: " + e.getMessage());
         }
 
-        // Fresh install respects requested enable flag; updates preserve user's
-        // persisted autoload & keybinds. Never touches options.trust.
+        // Fresh install respects the requested enable flag; updates preserve
+        // the user's persisted activation. Never touches options.trust.
         if (!isUpdate) {
-            options.autoload = mutable(options.autoload);
-            options.autoload.put(packageId, enabled);
-            configManager.save();
+            if (enabled) {
+                activation.activate(packageId);
+            } else {
+                activation.deactivate(packageId, ActivationTable.USER);
+            }
         }
         clearError(packageId);
 
@@ -1212,7 +1277,9 @@ public final class WebRuntime implements PanelBackend, GameRunner,
                     .findFirst()
                     .orElseThrow(() -> new ApiError(500, ApiError.INTERNAL,
                             "package was written but failed discovery"));
-            boolean shouldLoad = options.autoload.getOrDefault(packageId, true);
+            // A package that predates the package model is listed as needing
+            // migration (the view says so) and is never loaded.
+            boolean shouldLoad = activation.isActive(packageId) && !installed.needsMigration();
             if (shouldLoad && modules.loaded(packageId).isEmpty()) {
                 modules.loadById(packageId);
             }
@@ -1222,13 +1289,195 @@ public final class WebRuntime implements PanelBackend, GameRunner,
         return view;
     }
 
+    // ---- migration ----------------------------------------------------------
+
+    @Override
+    public MigrationPlan migrationPlan(String id) {
+        ScriptEntry entry = resolve(id)
+                .orElseThrow(() -> ApiError.notFound("unknown macro: " + id));
+        PackageCompat compat = modules.compatOf(entry);
+        if (compat == PackageCompat.OK) {
+            throw new ApiError(409, "migration_not_needed",
+                    "'" + entry.id() + "' already follows the package model");
+        }
+        return toMigrationPlan(plan(entry, compat), compat);
+    }
+
+    @Override
+    public MigrationResult applyMigration(String id) {
+        ScriptEntry entry = resolve(id)
+                .orElseThrow(() -> ApiError.notFound("unknown macro: " + id));
+        PackageCompat compat = modules.compatOf(entry);
+        if (compat == PackageCompat.OK) {
+            throw new ApiError(409, "migration_not_needed",
+                    "'" + entry.id() + "' already follows the package model");
+        }
+        LegacyMigrator.Plan plan = plan(entry, compat);
+        String key = entry.id();
+        String packageId = entry.packageId();
+        if (!plan.applicable()) {
+            throw new ApiError(409, "migration_not_applicable",
+                    "'" + key + "' cannot be migrated automatically (" + plan.reason()
+                            + "); migrate it by hand — see the migration guide");
+        }
+        Path root = macrosDir.toAbsolutePath().normalize();
+        Path folder = entry.folder().toAbsolutePath().normalize();
+        if (!folder.getParent().normalize().equals(root.normalize())) {
+            throw ApiError.forbidden("refusing to rewrite outside the macros root");
+        }
+        Path entryFile = folder.resolve(plan.entryFile()).normalize();
+        if (!entryFile.startsWith(folder)) {
+            throw ApiError.forbidden("the entry file escapes the package folder");
+        }
+        Path oldManifest = folder.resolve(plan.manifestFileName()).normalize();
+        Path newManifest = folder.resolve(MANIFEST_FILE).normalize();
+
+        // The originals go outside the macros root first: the editor's
+        // sandbox cannot reach them, so a bad migration can be undone by hand.
+        Path backupDir = migrationBackupRoot.toAbsolutePath().normalize()
+                .resolve(packageId).resolve(LocalDateTime.now().format(BACKUP_STAMP));
+        try {
+            Files.createDirectories(backupDir);
+            backup(backupDir, plan.manifestFileName(), oldManifest);
+            backup(backupDir, plan.entryFile(), entryFile);
+            if (!oldManifest.equals(newManifest) && Files.isRegularFile(newManifest)) {
+                // Both manifests were there (the old one won); it is overwritten too.
+                backup(backupDir, MANIFEST_FILE, newManifest);
+            }
+            if (modules.loaded(key).isPresent()) {
+                modules.unload(key);
+            }
+            // A switched-off package (autostart: false) stays off: the old
+            // flag is not part of the new manifest.
+            if (plan.deactivateAfter()) {
+                activation.deactivate(packageId, ActivationTable.USER);
+            }
+            // The recorded version makes the next load an ordinary one, not
+            // an onInstall: the package already ran on this machine.
+            versions.record(packageId, plan.version());
+            Files.writeString(entryFile, plan.entryAfter(), StandardCharsets.UTF_8);
+            if (compat == PackageCompat.LEGACY_MANIFEST) {
+                Files.writeString(newManifest, plan.manifestAfter(), StandardCharsets.UTF_8);
+                if (!oldManifest.equals(newManifest)) {
+                    Files.deleteIfExists(oldManifest);
+                }
+            }
+            // The package left the old model: its pre-0.9 key override has
+            // nothing left to override.
+            if (options.keybinds.containsKey(packageId)) {
+                options.keybinds = without(options.keybinds, packageId);
+                if (configManager != null) {
+                    configManager.save();
+                }
+            }
+            clearError(key);
+        } catch (IOException e) {
+            throw new ApiError(500, ApiError.INTERNAL,
+                    "cannot migrate '" + key + "': " + e.getMessage()
+                            + " (the originals are in " + backupDir + ")");
+        }
+
+        // One watch scan reloads the package and refreshes its fingerprint
+        // atomically; the panel hears the changes through the announcements
+        // below instead of the disk echo.
+        MigrationResult result = runScanSuppressing(folder, () -> {
+            ScriptEntry migrated = modules.discover().stream()
+                    .filter(fresh -> fresh.packageId().equals(packageId))
+                    .findFirst()
+                    .orElseThrow(() -> new ApiError(500, ApiError.INTERNAL,
+                            "'" + key + "' was rewritten but did not parse as a package"
+                                    + " (the originals are in " + backupDir + ")"));
+            broadcastState(migrated);
+            return new MigrationResult(view(migrated), backupDir.toString(), plan.notes());
+        });
+        events.broadcast("file:changed",
+                Jsons.stringify(new FileChanged(relativePath(entryFile), "web")));
+        if (compat == PackageCompat.LEGACY_MANIFEST) {
+            events.broadcast("file:changed",
+                    Jsons.stringify(new FileChanged(relativePath(newManifest), "web")));
+            if (!oldManifest.equals(newManifest)) {
+                events.broadcast("file:changed",
+                        Jsons.stringify(new FileChanged(relativePath(oldManifest), "web")));
+            }
+        }
+        events.broadcast("macros:changed", "{\"reason\":\"migration\"}");
+        return result;
+    }
+
+    /**
+     * Computes the migration plan of one package that is not current: an old
+     * manifest, or a current one whose entry still exports the pre-0.9 hooks
+     * (then only the code changes — under the old model the host called
+     * {@code startup} after load, which is the services shape).
+     */
+    private LegacyMigrator.Plan plan(ScriptEntry entry, PackageCompat compat) {
+        LegacyPackage legacy;
+        try {
+            if (compat == PackageCompat.LEGACY_MANIFEST) {
+                legacy = LegacyManifestParser.read(entry.folder());
+            } else {
+                Path file = entry.folder().resolve(MANIFEST_FILE);
+                legacy = new LegacyPackage(file, Files.readString(file, StandardCharsets.UTF_8),
+                        entry.manifest(), new LegacyFacts(LegacyManifestParser.Kind.SERVICES,
+                        "keypress", "", List.of(), List.of(), null,
+                        entry.manifest().lifecycleOrDefault()));
+            }
+            return LegacyMigrator.plan(legacy, relativeName(entry.folder(), entry.entryFile()),
+                    Files.readString(entry.entryFile(), StandardCharsets.UTF_8), vanillaKey,
+                    options.keybinds);
+        } catch (IOException e) {
+            throw new ApiError(500, ApiError.INTERNAL,
+                    "cannot read '" + entry.id() + "' for migration: " + e.getMessage());
+        } catch (ink.tuanzi.neomacros.core.module.manifest.ManifestParseException e) {
+            throw new ApiError(409, "migration_not_applicable",
+                    "the manifest of '" + entry.id() + "' cannot be read: " + e.getMessage());
+        }
+    }
+
+    /** The entry path relative to the package folder, with forward slashes. */
+    private static String relativeName(Path folder, Path file) {
+        return folder.relativize(file).toString().replace('\\', '/');
+    }
+
+    /** Copies one original into the backup folder, keeping its relative path. */
+    private static void backup(Path backupDir, String relative, Path source) throws IOException {
+        if (!Files.isRegularFile(source)) {
+            return;
+        }
+        Path target = backupDir.resolve(relative).normalize();
+        if (!target.startsWith(backupDir)) {
+            throw new IOException("backup path escapes the backup folder: " + relative);
+        }
+        Files.createDirectories(target.getParent());
+        Files.copy(source, target);
+    }
+
+    private static MigrationPlan toMigrationPlan(LegacyMigrator.Plan plan, PackageCompat compat) {
+        boolean manifestChanges = compat == PackageCompat.LEGACY_MANIFEST;
+        return new MigrationPlan(
+                plan.packageId(),
+                plan.applicable(),
+                plan.reason(),
+                manifestChanges ? plan.manifestFileName() : null,
+                manifestChanges ? plan.manifestBefore() : null,
+                manifestChanges && plan.applicable() ? plan.manifestAfter() : null,
+                plan.entryFile(),
+                plan.entryBefore(),
+                plan.applicable() ? plan.entryAfter() : null,
+                lifecycleOf(plan.lifecycle()),
+                plan.deactivateAfter(),
+                plan.version(),
+                plan.notes());
+    }
+
     @Override
     public void announceMarketplaceChanged() {
         events.broadcast("marketplace:changed", "{\"reason\":\"marketplace\"}");
     }
 
-    /** The macro:state SSE payload. */
-    public record MacroState(String id, boolean enabled, boolean running, LocatedError error) {
+    /** The macro:state SSE payload (the package id, its activation, run state, compat, error). */
+    public record MacroState(String id, boolean enabled, boolean running, MacroCompat compat,
+                             LocatedError error) {
     }
 
     /** The file:changed SSE payload. */

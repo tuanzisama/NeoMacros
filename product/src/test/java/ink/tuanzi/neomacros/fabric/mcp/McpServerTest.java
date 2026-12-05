@@ -295,7 +295,7 @@ class McpServerTest {
 
         @Override
         public Meta meta() {
-            return new Meta(List.of(1), "9.9.9-test", "26.3-stub", "dev");
+            return new Meta(List.of(1), Meta.CONTRACT, "9.9.9-test", "26.3-stub", "dev");
         }
 
         @Override
@@ -306,6 +306,26 @@ class McpServerTest {
         @Override
         public MacroView macroAction(String id, String action) {
             throw ApiError.notFound("unknown macro: " + id);
+        }
+
+        @Override
+        public ink.tuanzi.neomacros.fabric.web.v1.RuntimePackage runtimePackage(String id) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public ink.tuanzi.neomacros.fabric.web.v1.KeybindsResponse keybinds() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public ink.tuanzi.neomacros.fabric.web.v1.MigrationPlan migrationPlan(String id) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public ink.tuanzi.neomacros.fabric.web.v1.MigrationResult applyMigration(String id) {
+            throw new UnsupportedOperationException();
         }
 
         @Override
@@ -360,12 +380,8 @@ class McpServerTest {
         }
 
         @Override
-        public MacroView createMacro(String category, String author, String name, String description) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public MacroView moveMacro(String from, String to) {
+        public MacroView createMacro(String author, String name, String description,
+                                     String lifecycle) {
             throw new UnsupportedOperationException();
         }
 

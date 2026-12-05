@@ -1,6 +1,7 @@
 package ink.tuanzi.neomacros.core.module.manifest;
 
 import ink.tuanzi.neomacros.core.module.ScriptMeta;
+import ink.tuanzi.neomacros.core.version.SemverRange;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -11,32 +12,39 @@ import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
- * The parsed {@code neomacro.{yml,json}} declaration of one script
- * folder: package identity metadata ({@code package_id}, {@code name},
- * {@code author}, {@code version}) plus the typed {@code config} behavior
- * block. {@code package_id}, {@code name}, {@code version}, and {@code author}
- * are required; {@code author} and {@code name} must match {@code [a-z0-9_]{1,64}}
- * and {@code package_id} must equal {@code <author>.<name>} and match the
- * enclosing folder name.
+ * The parsed {@code neomacro.json} declaration of one package folder. The
+ * manifest answers only "what is it and what does it need": identity, the
+ * code entry and its public face, dependencies and compatibility. No
+ * trigger lives here — packages register keys and events in code.
  *
- * @param packageId   globally unique package id {@code <author>.<name>}; the runtime key
- * @param name        display name ({@code [a-z0-9_]{1,64}}), unique within its author only
- * @param version     script version string
- * @param author      script author slug ({@code [a-z0-9_]{1,64}})
- * @param description short summary, may be empty
- * @param license     license identifier, may be empty
- * @param homepage    project page URL, may be empty
- * @param supportURL  issue/support URL, may be empty
- * @param main        entry file relative to the folder; empty uses {@code index.js}
- * @param permissions declared capabilities feeding the trust gate
- * @param config      typed behavior block; never null after parsing
- * @param category    declared script type; never null after parsing (inferred
- *                    from the config block when the field is absent)
+ * <p>{@code package_id}, {@code name}, {@code version}, and {@code author}
+ * are required; {@code author} and {@code name} must match
+ * {@code [a-z0-9_]{1,64}} and {@code package_id} must equal
+ * {@code <author>.<name>}.</p>
+ *
+ * @param packageId     globally unique package id {@code <author>.<name>}; the runtime key
+ * @param name          display name ({@code [a-z0-9_]{1,64}}), unique within its author only
+ * @param version       package version string
+ * @param author        author slug ({@code [a-z0-9_]{1,64}})
+ * @param description   short summary, empty when absent
+ * @param license       license identifier, empty when absent
+ * @param homepage      project page URL, empty when absent
+ * @param supportURL    issue/support URL, empty when absent
+ * @param main          entry module relative to the folder; empty means {@code index.js}
+ * @param exports       importable subpaths ({code "."} is the main entry); empty = npm's
+ *                      old-style "anything in the package is importable"
+ * @param lifecycle     when the host loads the package; defaults to {@code world}
+ * @param dependencies  code dependencies: package id to version range (and optional source URL)
+ * @param services      service dependencies, same shape
+ * @param engines       compatibility ranges; both empty when absent
+ * @param permissions   declared capabilities feeding the trust gate
+ * @param keywords      tags for the marketplace and the sidebar
  */
 public record MacroManifest(String packageId, String name, String version, String author,
                             String description, String license, String homepage, String supportURL,
-                            String main, List<String> permissions, MacroConfig config,
-                            ScriptCategory category) {
+                            String main, Map<String, String> exports, ScriptMeta.Lifecycle lifecycle,
+                            Map<String, Dependency> dependencies, Map<String, Dependency> services,
+                            Engines engines, List<String> permissions, List<String> keywords) {
 
     /** Allowed slug grammar for {@code author} and {@code name}. */
     public static final Pattern SLUG_PATTERN = Pattern.compile("^[a-z0-9_]{1,64}$");
@@ -44,10 +52,27 @@ public record MacroManifest(String packageId, String name, String version, Strin
     /** Allowed grammar for {@code package_id} ({@code <author>.<name>}). */
     public static final Pattern PACKAGE_ID_PATTERN = Pattern.compile("^[a-z0-9_]{1,64}\\.[a-z0-9_]{1,64}$");
 
-    /** Fields recognized at the top level; anything else draws a warning. */
-    private static final List<String> KNOWN_FIELDS = List.of(
+    /** Top-level keys in the order the host writes them (parsers accept any order). */
+    public static final List<String> FIELD_ORDER = List.of(
             "package_id", "name", "version", "author", "description", "license", "homepage",
-            "supportURL", "main", "permissions", "config", "category");
+            "supportURL", "main", "exports", "lifecycle", "dependencies", "services", "engines",
+            "permissions", "keywords");
+
+    /** One dependency: a version range plus the source to fetch it from when it is not the default one. */
+    public record Dependency(String range, String url) {
+
+        /** A dependency of the default official source. */
+        public static Dependency of(String range) {
+            return new Dependency(range, "");
+        }
+    }
+
+    /** Compatibility: a NeoMacros range and the Minecraft versions the package runs on. */
+    public record Engines(String neomacros, List<String> minecraft) {
+
+        /** No compatibility declared. */
+        public static final Engines EMPTY = new Engines("", List.of());
+    }
 
     /** Returns whether {@code value} is a valid {@code author} or {@code name} slug. */
     public static boolean isValidSlug(String value) {
@@ -65,23 +90,10 @@ public record MacroManifest(String packageId, String name, String version, Strin
     }
 
     /**
-     * Legacy top-level behavior fields with their {@code config.*} migration
-     * targets; their presence rejects the manifest with a migration hint.
-     */
-    private static final Map<String, String> LEGACY_FIELDS = Map.of(
-            "key", "config.keypress.key_code",
-            "lifecycle", "config.service.lifecycle",
-            "autostart", "config.service.autostart",
-            "events", "config.event.on",
-            "on", "config.<type>.on",
-            "modifiers", "config.keypress.modifiers");
-
-    /**
-     * Builds and validates a manifest from a raw parsed document. Throws
-     * {@link ManifestParseException} when a required field is missing, a
-     * value is malformed, {@code package_id} does not equal
-     * {@code <author>.<name>}, or a legacy top-level behavior field is used;
-     * unknown fields warn but do not reject.
+     * Builds and validates a manifest from a parsed {@code neomacro.json}
+     * document. Throws {@link ManifestParseException} when a required field
+     * is missing or not a string, a value is malformed, or a dependency,
+     * range, or path is invalid; unknown fields warn but do not reject.
      */
     public static MacroManifest from(Map<String, Object> document, String source,
                                      Consumer<String> warn) {
@@ -105,38 +117,27 @@ public record MacroManifest(String packageId, String name, String version, Strin
                     + "' does not match '<author>.<name>' ('" + expected + "')");
         }
         for (String field : document.keySet()) {
-            String legacyTarget = LEGACY_FIELDS.get(field);
-            if (legacyTarget != null) {
-                throw new ManifestParseException(source + ": field '" + field
-                        + "' moved to '" + legacyTarget + "' (see the migration guide)");
-            }
-            if (!KNOWN_FIELDS.contains(field)) {
+            if (!FIELD_ORDER.contains(field)) {
                 warn.accept(source + ": unknown field '" + field + "' ignored");
             }
         }
-        MacroConfig config = parseConfig(document.get("config"), source, warn);
         return new MacroManifest(
                 packageId,
                 name,
                 version,
                 author,
-                optionalString(document, "description"),
-                optionalString(document, "license"),
-                optionalString(document, "homepage"),
-                optionalString(document, "supportURL"),
-                optionalString(document, "main"),
+                optionalString(document, "description", source),
+                optionalString(document, "license", source),
+                optionalString(document, "homepage", source),
+                optionalString(document, "supportURL", source),
+                optionalString(document, "main", source),
+                parseExports(document.get("exports"), source),
+                parseLifecycle(document.get("lifecycle"), source),
+                parseDependencies(document.get("dependencies"), "dependencies", packageId, source),
+                parseDependencies(document.get("services"), "services", packageId, source),
+                parseEngines(document.get("engines"), source),
                 stringList(document.get("permissions"), source, "permissions", true),
-                config,
-                parseCategory(document.get("category"), config, source));
-    }
-
-    /** The lifecycle for the given script type (config override or type default). */
-    public ScriptMeta.Lifecycle lifecycleOr(ScriptCategory category) {
-        MacroConfig.Service service = configOrEmpty().service();
-        if (service != null && service.lifecycle() != null) {
-            return service.lifecycle();
-        }
-        return category.defaultLifecycle();
+                stringList(document.get("keywords"), source, "keywords", false));
     }
 
     /** The declared permissions; never null. */
@@ -144,196 +145,215 @@ public record MacroManifest(String packageId, String name, String version, Strin
         return permissions == null ? List.of() : permissions;
     }
 
-    /** The parsed config block; never null. */
-    public MacroConfig configOrEmpty() {
-        return config == null ? MacroConfig.EMPTY : config;
+    /** The keywords; never null. */
+    public List<String> keywords() {
+        return keywords == null ? List.of() : keywords;
+    }
+
+    /** The {@code exports} subpaths; empty when undeclared. */
+    public Map<String, String> exportsOrEmpty() {
+        return exports == null ? Map.of() : exports;
+    }
+
+    /** The code dependencies; never null. */
+    public Map<String, Dependency> dependencies() {
+        return dependencies == null ? Map.of() : dependencies;
+    }
+
+    /** The service dependencies; never null. */
+    public Map<String, Dependency> services() {
+        return services == null ? Map.of() : services;
+    }
+
+    /** The compatibility declaration; never null. */
+    public Engines enginesOrEmpty() {
+        return engines == null ? Engines.EMPTY : engines;
+    }
+
+    /** When the host loads the package; {@code world} when undeclared. */
+    public ScriptMeta.Lifecycle lifecycleOrDefault() {
+        return lifecycle == null ? ScriptMeta.Lifecycle.WORLD : lifecycle;
     }
 
     /**
-     * Category-specific config validation: the section of the macro's own
-     * type is required, foreign sections (possible after a category move)
-     * only draw a warning.
+     * Serializes the manifest as the host writes it: strict JSON with a
+     * 2-space indent, keys in {@link #FIELD_ORDER} order, and optional
+     * fields omitted when empty.
      */
-    public void validateFor(ScriptCategory category, Consumer<String> warn) {
-        MacroConfig cfg = configOrEmpty();
-        switch (category) {
-            case KEYPRESS -> {
-                requireSection(cfg.keypress(),
-                        "keypress macros must declare the config.keypress block");
-                warnForeignSection(cfg.event(), "config.event", category, warn);
-                warnForeignSection(cfg.service(), "config.service", category, warn);
-            }
-            case EVENT -> {
-                requireSection(cfg.event(),
-                        "event macros must declare the config.event block with at least one 'on' entry");
-                if (cfg.event() != null && cfg.event().onOrEmpty().isEmpty()) {
-                    throw new ManifestParseException("config.event.on must declare at least one event name");
-                }
-                warnForeignSection(cfg.keypress(), "config.keypress", category, warn);
-                warnForeignSection(cfg.service(), "config.service", category, warn);
-            }
-            case SERVICES -> {
-                warnForeignSection(cfg.keypress(), "config.keypress", category, warn);
-                warnForeignSection(cfg.event(), "config.event", category, warn);
-            }
-        }
+    public String toJson() {
+        return ManifestJson.write(this);
     }
 
-    private static void requireSection(Object section, String message) {
-        if (section == null) {
-            throw new ManifestParseException(message);
-        }
-    }
-
-    private static void warnForeignSection(Object section, String name, ScriptCategory category,
-                                           Consumer<String> warn) {
-        if (section != null) {
-            warn.accept("config section '" + name + "' does not apply to "
-                    + category.dirName() + " macros and is ignored");
-        }
-    }
-
-    /**
-     * Resolves the script type: an explicit top-level {@code category} field
-     * wins (validated against the known type tokens); when absent the type is
-     * inferred from the typed config block, matching the marketplace
-     * extractor.
-     */
-    private static ScriptCategory parseCategory(Object value, MacroConfig config, String source) {
-        if (value != null) {
-            String token = String.valueOf(value).trim();
-            ScriptCategory category = ScriptCategory.fromDirName(token);
-            if (category == null) {
-                throw new ManifestParseException(source + ": field 'category' ('" + token
-                        + "') must be one of keypress, event, services");
-            }
-            return category;
-        }
-        return inferCategory(config);
-    }
-
-    /** The config-based fallback used when the manifest omits {@code category}. */
-    public static ScriptCategory inferCategory(MacroConfig config) {
-        if (config != null) {
-            if (config.keypress() != null) {
-                return ScriptCategory.KEYPRESS;
-            }
-            if (config.event() != null) {
-                return ScriptCategory.EVENT;
-            }
-        }
-        return ScriptCategory.SERVICES;
-    }
-
-    /** Parses the {@code config} block into typed sections. */
-    private static MacroConfig parseConfig(Object value, String source, Consumer<String> warn) {
+    private static ScriptMeta.Lifecycle parseLifecycle(Object value, String source) {
         if (value == null) {
-            return MacroConfig.EMPTY;
+            return ScriptMeta.Lifecycle.WORLD;
+        }
+        if (!(value instanceof String text)) {
+            throw new ManifestParseException(source + ": field 'lifecycle' must be a JSON string"
+                    + " (always, world, or manual)");
+        }
+        String token = text.trim().toLowerCase(Locale.ROOT);
+        for (ScriptMeta.Lifecycle lifecycle : ScriptMeta.Lifecycle.values()) {
+            if (lifecycle.name().equalsIgnoreCase(token)) {
+                return lifecycle;
+            }
+        }
+        throw new ManifestParseException(source + ": lifecycle '" + text
+                + "' must be one of always, world, manual");
+    }
+
+    private static Map<String, String> parseExports(Object value, String source) {
+        if (value == null) {
+            return Map.of();
         }
         if (!(value instanceof Map<?, ?> map)) {
-            throw new ManifestParseException(source + ": 'config' must be a mapping");
+            throw new ManifestParseException(source + ": 'exports' must be an object mapping"
+                    + " subpaths to files");
         }
-        Map<String, Object> block = stringKeyed(map, source, "config");
-        for (String field : block.keySet()) {
-            if (!List.of("keypress", "event", "service").contains(field)) {
-                warn.accept(source + ": unknown config section '" + field + "' ignored");
-            }
-        }
-        return new MacroConfig(
-                parseKeypress(block.get("keypress"), source),
-                parseEvent(block.get("event"), source),
-                parseService(block.get("service"), source, warn));
-    }
-
-    private static MacroConfig.Keypress parseKeypress(Object value, String source) {
-        if (value == null) {
-            return null;
-        }
-        if (!(value instanceof Map<?, ?> map)) {
-            throw new ManifestParseException(source + ": 'config.keypress' must be a mapping");
-        }
-        Map<String, Object> block = stringKeyed(map, source, "config.keypress");
-        for (String legacy : List.of("key", "default-key")) {
-            if (block.containsKey(legacy)) {
-                throw new ManifestParseException(source + ": config.keypress field '" + legacy
-                        + "' is now 'key_code' (see the migration guide)");
-            }
-        }
-        String on = optionalString(block, "on");
-        if (!on.isEmpty() && !MacroConfig.Keypress.EDGES.contains(on)) {
-            throw new ManifestParseException(source + ": config.keypress.on must be one of "
-                    + MacroConfig.Keypress.EDGES + " but was '" + on + "'");
-        }
-        String keyCode = optionalString(block, "key_code");
-        List<String> modifiers = stringList(block.get("modifiers"), source, "config.keypress.modifiers", true);
-        for (String modifier : modifiers) {
-            if (!MacroConfig.Keypress.MODIFIERS.contains(modifier)) {
-                throw new ManifestParseException(source + ": config.keypress.modifiers must be a subset of "
-                        + MacroConfig.Keypress.MODIFIERS + " but contained '" + modifier + "'");
-            }
-        }
-        return new MacroConfig.Keypress(on, keyCode, modifiers);
-    }
-
-    private static MacroConfig.Event parseEvent(Object value, String source) {
-        if (value == null) {
-            return null;
-        }
-        if (!(value instanceof Map<?, ?> map)) {
-            throw new ManifestParseException(source + ": 'config.event' must be a mapping");
-        }
-        Map<String, Object> block = stringKeyed(map, source, "config.event");
-        Object on = block.get("on");
-        if (on == null) {
-            throw new ManifestParseException(source + ": config.event is missing 'on'");
-        }
-        List<String> names;
-        if (on instanceof String single) {
-            String text = single.trim();
-            if (text.isEmpty()) {
-                throw new ManifestParseException(source + ": config.event.on must not be empty");
-            }
-            names = List.of(text);
-        } else {
-            names = stringList(on, source, "config.event.on", false);
-            if (names.isEmpty()) {
-                throw new ManifestParseException(source + ": config.event.on must declare at least one event name");
-            }
-        }
-        return new MacroConfig.Event(names);
-    }
-
-    private static MacroConfig.Service parseService(Object value, String source, Consumer<String> warn) {
-        if (value == null) {
-            return null;
-        }
-        if (!(value instanceof Map<?, ?> map)) {
-            throw new ManifestParseException(source + ": 'config.service' must be a mapping");
-        }
-        Map<String, Object> block = stringKeyed(map, source, "config.service");
-        return new MacroConfig.Service(
-                block.get("lifecycle") == null
-                        ? null : ScriptMeta.Lifecycle.parse(block.get("lifecycle"), warn),
-                optionalBoolean(block, "autostart", source, "config.service.autostart"));
-    }
-
-    /**
-     * Narrows a raw map to string keys. YAML 1.1 resolves the bare keys
-     * {@code on}/{@code off} to booleans; inside config blocks they are
-     * normalized back so {@code on: keydown} survives unquoted.
-     */
-    private static Map<String, Object> stringKeyed(Map<?, ?> map, String source, String field) {
-        Map<String, Object> out = new LinkedHashMap<>();
+        Map<String, String> out = new LinkedHashMap<>();
         for (Map.Entry<?, ?> entry : map.entrySet()) {
-            if (entry.getKey() != null) {
-                Object key = entry.getKey();
-                if (key instanceof Boolean flag) {
-                    key = flag ? "on" : "off";
+            String subpath = String.valueOf(entry.getKey());
+            if (!(entry.getValue() instanceof String file) || file.isBlank()) {
+                throw new ManifestParseException(source + ": exports['" + subpath
+                        + "'] must be a package-relative file path");
+            }
+            if (escapesPackage(file)) {
+                throw new ManifestParseException(source + ": exports['" + subpath
+                        + "'] escapes the package folder");
+            }
+            out.put(subpath, file);
+        }
+        return Map.copyOf(out);
+    }
+
+    /** Whether a package-relative path points outside the package folder. */
+    static boolean escapesPackage(String relative) {
+        String normalized = relative.replace('\\', '/').trim();
+        if (normalized.startsWith("/") || normalized.contains(":/")
+                || normalized.startsWith("\\\\")) {
+            return true;
+        }
+        int depth = 0;
+        for (String segment : normalized.split("/")) {
+            if (segment.isEmpty() || segment.equals(".")) {
+                continue;
+            }
+            if (segment.equals("..")) {
+                depth--;
+                if (depth < 0) {
+                    return true;
                 }
-                out.put(String.valueOf(key), entry.getValue());
+            } else {
+                depth++;
             }
         }
-        return out;
+        return false;
+    }
+
+    private static Map<String, Dependency> parseDependencies(Object value, String field,
+                                                             String packageId, String source) {
+        if (value == null) {
+            return Map.of();
+        }
+        if (!(value instanceof Map<?, ?> map)) {
+            throw new ManifestParseException(source + ": '" + field
+                    + "' must be an object mapping package id to version range");
+        }
+        Map<String, Dependency> out = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            String id = String.valueOf(entry.getKey());
+            if (!isValidPackageId(id)) {
+                throw new ManifestParseException(source + ": " + field + " key '" + id
+                        + "' must be a <author>.<name> package id");
+            }
+            if (id.equals(packageId)) {
+                throw new ManifestParseException(source + ": " + field + " must not reference the"
+                        + " package itself ('" + id + "')");
+            }
+            Dependency dependency = parseDependency(entry.getValue(), field, id, source);
+            try {
+                SemverRange.parse(dependency.range());
+            } catch (IllegalArgumentException e) {
+                throw new ManifestParseException(source + ": '" + id + "': '" + dependency.range()
+                        + "' is not a valid range (npm semver: ^1.2.0, ~1.2, >=1.0.0 <2.0.0, 1.x, *)");
+            }
+            if (!dependency.url().isEmpty() && !dependency.url().matches("^https?://.+")) {
+                throw new ManifestParseException(source + ": '" + id
+                        + "'.url must be an http(s) marketplace index URL");
+            }
+            out.put(id, dependency);
+        }
+        return Map.copyOf(out);
+    }
+
+    /** The short form (a bare range) or the long form ({@code {version, url?}}). */
+    private static Dependency parseDependency(Object value, String field, String id, String source) {
+        if (value instanceof String range) {
+            return Dependency.of(range.trim());
+        }
+        if (value instanceof Map<?, ?> map) {
+            Object version = map.get("version");
+            if (!(version instanceof String range) || range.isBlank()) {
+                throw new ManifestParseException(source + ": '" + id
+                        + "'.version must be a version range string");
+            }
+            Object url = map.get("url");
+            String urlText = url == null ? "" : (url instanceof String text ? text.trim() : "");
+            if (url != null && urlText.isEmpty()) {
+                throw new ManifestParseException(source + ": '" + id
+                        + "'.url must be an http(s) marketplace index URL");
+            }
+            return new Dependency(range.trim(), urlText);
+        }
+        throw new ManifestParseException(source + ": '" + id + "' in '" + field
+                + "' must be a version range string or {version, url}");
+    }
+
+    private static Engines parseEngines(Object value, String source) {
+        if (value == null) {
+            return Engines.EMPTY;
+        }
+        if (!(value instanceof Map<?, ?> map)) {
+            throw new ManifestParseException(source + ": 'engines' must be an object"
+                    + " ({neomacros, minecraft})");
+        }
+        String neomacros = "";
+        Object mod = map.get("neomacros");
+        if (mod != null) {
+            if (!(mod instanceof String text)) {
+                throw new ManifestParseException(source + ": 'engines.neomacros' must be a version"
+                        + " range string");
+            }
+            try {
+                SemverRange.parse(text.trim());
+            } catch (IllegalArgumentException e) {
+                throw new ManifestParseException(source + ": engines.neomacros '" + text
+                        + "' is not a valid range (npm semver: ^1.2.0, ~1.2, >=1.0.0 <2.0.0, 1.x, *)");
+            }
+            neomacros = text.trim();
+        }
+        List<String> minecraft = new ArrayList<>();
+        Object mc = map.get("minecraft");
+        if (mc instanceof String wildcard) {
+            minecraft.add(wildcard.trim());
+        } else if (mc instanceof List<?> list) {
+            for (Object item : list) {
+                if (!(item instanceof String wildcard)) {
+                    throw new ManifestParseException(source + ": engines.minecraft must be a version"
+                            + " wildcard or a list of them (26.*, [26.1, 26.2])");
+                }
+                minecraft.add(wildcard.trim());
+            }
+        } else if (mc != null) {
+            throw new ManifestParseException(source + ": engines.minecraft must be a version"
+                    + " wildcard or a list of them (26.*, [26.1, 26.2])");
+        }
+        for (String wildcard : minecraft) {
+            if (wildcard.isEmpty()) {
+                throw new ManifestParseException(source + ": engines.minecraft must not be empty");
+            }
+        }
+        return new Engines(neomacros, List.copyOf(minecraft));
     }
 
     private static String requiredString(Map<String, Object> document, String field, String source,
@@ -343,18 +363,14 @@ public record MacroManifest(String packageId, String name, String version, Strin
             problems.add("missing required field '" + field + "'");
             return "";
         }
-        if (value instanceof Boolean) {
-            // YAML 1.1 reads bare on/off/yes/no as booleans; a quoted value
-            // is required for identity fields.
-            problems.add("field '" + field + "' must be a quoted string (YAML parsed it as "
-                    + value + ")");
+        if (!(value instanceof String text)) {
+            problems.add("field '" + field + "' must be a JSON string (quote the value)");
             return "";
         }
-        String text = String.valueOf(value).trim();
-        if (text.isEmpty()) {
+        if (text.trim().isEmpty()) {
             problems.add("field '" + field + "' must not be empty");
         }
-        return text;
+        return text.trim();
     }
 
     private static void validateSlug(String value, String field, String source) {
@@ -364,13 +380,16 @@ public record MacroManifest(String packageId, String name, String version, Strin
         }
     }
 
-    private static String optionalString(Map<String, Object> document, String field) {
+    private static String optionalString(Map<String, Object> document, String field, String source) {
         Object value = document.get(field);
         if (value == null) {
             return "";
         }
-        String text = String.valueOf(value).trim();
-        return text.isEmpty() ? "" : text;
+        if (!(value instanceof String text)) {
+            throw new ManifestParseException(source + ": field '" + field
+                    + "' must be a JSON string");
+        }
+        return text.trim();
     }
 
     private static List<String> stringList(Object value, String source, String field,
@@ -379,34 +398,19 @@ public record MacroManifest(String packageId, String name, String version, Strin
             return List.of();
         }
         if (!(value instanceof List<?> list)) {
-            throw new ManifestParseException(source + ": '" + field + "' must be a list");
+            throw new ManifestParseException(source + ": '" + field + "' must be an array of strings");
         }
         List<String> out = new ArrayList<>();
         for (Object item : list) {
-            if (item == null) {
-                continue;
+            if (!(item instanceof String text)) {
+                throw new ManifestParseException(source + ": '" + field
+                        + "' must be an array of strings");
             }
-            String text = String.valueOf(item).trim();
-            if (lowercase) {
-                text = text.toLowerCase(Locale.ROOT);
-            }
-            if (!text.isEmpty()) {
-                out.add(text);
+            String trimmed = lowercase ? text.trim().toLowerCase(Locale.ROOT) : text.trim();
+            if (!trimmed.isEmpty()) {
+                out.add(trimmed);
             }
         }
         return List.copyOf(out);
-    }
-
-    /** An optional boolean flag; a present-but-wrong-typed value rejects the manifest. */
-    private static Boolean optionalBoolean(Map<String, Object> document, String field,
-                                           String source, String path) {
-        Object value = document.get(field);
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof Boolean flag) {
-            return flag;
-        }
-        throw new ManifestParseException(source + ": '" + path + "' must be true or false");
     }
 }

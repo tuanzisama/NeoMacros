@@ -15,43 +15,44 @@
 基线用例数（干净树，ci.yml 等价命令）：1596 个，0 失败，6 跳过
 （doc-api 20 · ports 9 · core 751 · engine 72 · e2e 96 · product 162×4）。
 Phase 0 之后：1611 个，0 失败，0 错误，6 跳过（core 761 · engine 73 · product 163×4，其余模块与基线相同）。
+Phase 1 之后：1739 个，0 失败，0 错误，6 跳过（doc-api 20 · ports 9 · core 854 · engine 81 · e2e 99 · product 169×4）。
 
 ## Phase 0 — 主键迁移
 
 | ID | 任务 | 状态 | 提交 | 备注 |
 | --- | --- | --- | --- | --- |
-| K-1 | `ModuleManager` 及调用方改按 package_id：所有按名查模块的入口接受 package_id | 已完成 | Phase 0 提交（hash 待回填） | 线上显示字段仍是清单 `name`，留给 R-8；旧拼法只在唯一时解析（A-P0-4） |
-| K-2 | 持久化表迁移：autoload 键与 storage 文件名自动迁移，旧存档升级后数据不丢 | 已完成 | Phase 0 提交（hash 待回填） | `PackageKeyMigrator` 单测 8 个；`NeoMacrosFabric` 里的接线没有自动化测试，靠真机项 RM-1、RM-2 |
-| K-3 | 唯一性检查：只检查 package_id，不同 author 同名可以共存 | 已完成 | Phase 0 提交（hash 待回填） | `discover` / `createMacro` / 市场安装三处；OpenAPI golden 已重录；真实引擎共存用例 1 个 |
-| K-4 | 测试夹具的身份经 `slug()` 一类 helper 收口，按 ci.yml 等价命令预演 | 已完成 | Phase 0 提交（hash 待回填） | e2e 收口到 `e2e.harness.ScriptFixtures`（A-P0-5）；预演 1611 / 0 / 6 |
+| K-1 | `ModuleManager` 及调用方改按 package_id：所有按名查模块的入口接受 package_id | 已完成 | `9d0c0fc` | 线上显示字段仍是清单 `name`，留给 R-8；旧拼法只在唯一时解析（A-P0-4） |
+| K-2 | 持久化表迁移：autoload 键与 storage 文件名自动迁移，旧存档升级后数据不丢 | 已完成 | `9d0c0fc` | `PackageKeyMigrator` 单测 8 个；`NeoMacrosFabric` 里的接线没有自动化测试，靠真机项 RM-1、RM-2 |
+| K-3 | 唯一性检查：只检查 package_id，不同 author 同名可以共存 | 已完成 | `9d0c0fc` | `discover` / `createMacro` / 市场安装三处；OpenAPI golden 已重录；真实引擎共存用例 1 个 |
+| K-4 | 测试夹具的身份经 `slug()` 一类 helper 收口，按 ci.yml 等价命令预演 | 已完成 | `9d0c0fc` | e2e 收口到 `e2e.harness.ScriptFixtures`（A-P0-5）；预演 1611 / 0 / 6 |
 
-**检查点：Phase 0 结束后停下汇报，等用户确认再进 Phase 1。**（2026-12-05 已汇报，报告 `plan/reports/PM-P0.md`，待确认）
+**检查点：Phase 0 结束后停下汇报，等用户确认再进 Phase 1。**（2026-12-05 已汇报，报告 `plan/reports/PM-P0.md`；用户回复「按照推荐开发」，已确认）
 
 ## Phase 1 — 新运行时、旧模型删除、迁移器
 
 X-4 必须与 X-1、R-2 同一次提交落地（删除旧路径的瞬间，带 `config` / `startup` 的夹具都会失败）。
 
-Phase 0 留给本阶段的两个待决项：问题 Q1（`ConsoleEntry.macro` / `NetworkEntry.initiator` / `ScriptMemory.name` 是否并入 R-8，推荐并入）与真机清单 5 项，见 `plan/reports/PM-P0.md`。
+Phase 0 留给本阶段的事项：Q1 已由用户在 2026-12-05 裁定（「按照推荐开发」）——`ConsoleEntry.macro` / `NetworkEntry.initiator` / `ScriptMemory.name` 并入 R-8，改为 package id；真机清单 5 项（RM-1 至 RM-5）仍未验证，见 `plan/reports/PM-P0.md`。
 
 | ID | 任务 | 状态 | 提交 | 依赖 |
 | --- | --- | --- | --- | --- |
-| X-1 | 删除三分类运行时（§10.3 前三行与任务计数）；main 源码里 `ScriptCategory` 零引用 | 未开始 | | K-1 |
-| X-2 | 删除「改类型」与分类注入（§10.3 中间三行）；新格式路径去 YAML 与旧文件名 | 未开始 | | X-1 |
-| R-1 | 清单：严格 JSON 解析（行列号、注释、尾随逗号、重复键各有报错）；新字段；旧格式识别含 `.yml` 标志；`LegacyManifestParser` | 未开始 | | X-2 |
-| R-2 | 加载协议：钩子查找与类型校验；保留名 `startup` / `dispose`；`onInstall` / `onUpdate` 闸门；`onLoad` 通知；引擎「调用导出函数并等待其 Promise」与 `hasExport` | 未开始 | | X-1 |
-| R-3 | 激活表：启用状态与原因（`dependency`）持久化；待迁移的包不可启用 | 未开始 | | R-1 |
-| R-4 | 顶层不结算的超时提示（§4.2 文案） | 未开始 | | — |
-| R-5 | `bindKey` 与按键登记表；删除 `registerKeybind` / `registerKeyPress` | 未开始 | | X-1 |
-| R-6 | `neo.package` 命名空间（只有身份字段） | 未开始 | | — |
-| R-7 | 运行态登记端点（含钩子列表）：`/runtime/packages/{id}`、`/keybinds` | 未开始 | | R-2、R-5 |
-| R-8 | Web 契约：`MacroView`、`POST /macros`、`meta.contract`、`TaskEntry`、OpenAPI golden 重录 | 未开始 | | R-1；待决 Q1（三个 DevTools 显示字段，推荐并入本任务） |
-| R-9 | 命令与文案：`list` 分段、去掉 category 参数、启动提示行、lang、MCP 工具描述 | 未开始 | | R-1 |
-| R-10 | 官方示例重写（`neomacros.json` 与钩子写法；处置孤儿资源 `example.combo_demo`） | 未开始 | | R-2、R-5 |
-| R-12 | `onUnload` 的调用顺序（先于宿主释放）；`onWorldJoin` / `onWorldLeave` 接线 | 未开始 | | R-2 |
-| R-13 | 版本表与 `onInstall` / `onUpdate`（`core` 段 `packageVersions`） | 未开始 | | R-2 |
-| X-3 | `LegacyMigrator`：产出 `neomacro.json`、重导出行与登记语句、版本表写入、备份、两个端点、`/neomacros migrate` | 未开始 | | R-1、R-2、R-5、R-13 |
-| X-4 | 测试夹具重写（清单改为 JSON；e2e 44 / engine 6 / core 9 / product 6 个文件） | 未开始 | | 与 X-1、R-2 同提交。e2e 的 44 个写入点已在 Phase 0 收口到 `ScriptFixtures.write`，本任务只需改这一处（JSON、不追加 `startup`），再逐个删测试源码自带的 `startup` 导出 |
-| F-5 | 迁移指南专页与生命周期钩子页（Docs 仓；随 X-3、R-2 一起写） | 未开始 | | X-3、R-2 |
+| X-1 | 删除三分类运行时（§10.3 前三行与任务计数）；main 源码里 `ScriptCategory` 零引用 | 已完成 | | K-1。`ScriptCategory`/`MacroConfig`/`ModuleManager.trigger`/`subscribeManifestEvents`/`countTrigger` 全删；main 源码 `git grep` 零引用 |
+| X-2 | 删除「改类型」与分类注入（§10.3 中间三行）；新格式路径去 YAML 与旧文件名 | 已完成 | | X-1。`moveMacro`/`/macros/move`/`MoveMacroRequest`/`MacroCategory`/`rewriteManifestFor`/`scaffoldConfig` 删除；extractor 不收 `expectedCategory`；`InstalledScriptStore` 去 category；`MANIFEST_FILE = neomacro.json` |
+| R-1 | 清单：严格 JSON 解析（行列号、注释、尾随逗号、重复键各有报错）；新字段；旧格式识别含 `.yml` 标志；`LegacyManifestParser` | 已完成 | | X-2。`StrictJson`、`ManifestJson`（写出键排序，见报告「修掉的实现 bug」）、`core/module/legacy/LegacyManifestParser`；用例 ManifestParser/StrictJson/ManifestJson/LegacyManifestParser/ModuleManager 五套 |
+| R-2 | 加载协议：钩子查找与类型校验；保留名 `startup` / `dispose`；`onInstall` / `onUpdate` 闸门；`onLoad` 通知；引擎「调用导出函数并等待其 Promise」与 `hasExport` | 已完成 | | X-1。`ModuleManager.load` / `LifecycleHook` / `GraalJsEngine.invokeExportAwait`·`hasExport`·`exportKind`；闸门失败不记版本、hooks 只在闸门通过后挂 |
+| R-3 | 激活表：启用状态与原因（`dependency`）持久化；待迁移的包不可启用 | 已完成 | | R-1。`ActivationTable`（autoload+deactivatedBy）；autoload 过滤器、命令与面板的 enable/disable、市场安装均走表；待迁移包 load 动作 409 `needs_migration` |
+| R-4 | 顶层不结算的超时提示（§4.2 文案） | 已完成 | | `GraalJsEngine` 超时文案指向 `neo.thread.every` / onLoad；engine 测试覆盖 |
+| R-5 | `bindKey` 与按键登记表；删除 `registerKeybind` / `registerKeyPress` | 已完成 | | X-1。`InputApi.bindKey`→Subscription、`KeybindRegistryStore`（keybinds.json）、`NeoMacrosFabric.preRegisterKeyMappings`（含 A-P1-1 的旧映射保留）、`FabricInputPort` 重写、`KeybindLabelMixin`（A-P1-4）；默认键变更规则有测试 |
+| R-6 | `neo.package` 命名空间（只有身份字段） | 已完成 | | core `PackageApi`，mod 与 e2e harness 均登记 |
+| R-7 | 运行态登记端点（含钩子列表）：`/runtime/packages/{id}`、`/keybinds` | 已完成 | | R-2、R-5。core `RuntimeRegistry`；`LoadedModule` 记录 keybindings/commands/订阅；`CommandApi` 归属到加载中的包 |
+| R-8 | Web 契约：`MacroView`、`POST /macros`、`meta.contract`、`TaskEntry`、OpenAPI golden 重录 | 已完成 | | R-1；含 Q1 三个 DevTools 显示字段（`ConsoleEntry.macro` / `NetworkEntry.initiator` / `ScriptMemory.name` = package id）。golden 重录 + 逐 path 语义比对（报告有清单） |
+| R-9 | 命令与文案：`list` 分段、去掉 category 参数、启动提示行、lang、MCP 工具描述 | 已完成 | | R-1。list 三段 + migrate 提示行 + `/neomacros migrate [confirm]` + 启动聊天提示行；lang en/zh +13 键 -1 键；MCP `list_modules` 描述改包口径 |
+| R-10 | 官方示例重写（`neomacros.json` 与钩子写法；处置孤儿资源 `example.combo_demo`） | 已完成 | | R-2、R-5。三示例（bindKey / 事件订阅 / `neo.thread.every`）+ `combo_demo` 删除 |
+| R-12 | `onUnload` 的调用顺序（先于宿主释放）；`onWorldJoin` / `onWorldLeave` 接线 | 已完成 | | R-2。`LoadedModule.close` 先 `onUnload`；wiring 顺序=钩子→阶段→同名事件；`world` 包收不到会话钩子；e2e `LifecycleHooksScenariosTest` 时序用例 |
+| R-13 | 版本表与 `onInstall` / `onUpdate`（`core` 段 `packageVersions`） | 已完成 | | R-2。`ConfigVersionTable`；首次/升级/降级/失败重试/重载不触发有用例；`deleteMacro` 清记录；迁移写旧版本 |
+| X-3 | `LegacyMigrator`：产出 `neomacro.json`、重导出行与登记语句、版本表写入、备份、两个端点、`/neomacros migrate` | 已完成 | | R-1、R-2、R-5、R-13。纯函数 JUnit 32 用例（含 quick_kit/coord_hud 逐字断言、四种无法迁移）；`migrationPlan`/`applyMigration`（备份在 `migration-backup/<package_id>/<时间戳>/`）；三类旧宏迁移后真引擎可用（e2e） |
+| X-4 | 测试夹具重写（清单改为 JSON；e2e 44 / engine 6 / core 9 / product 6 个文件） | 已完成 | | 与 X-1、R-2 同提交。core/engine/e2e/product 六套全部重写；最终 1739 / 0 / 6 |
+| F-5 | 迁移指南专页与生命周期钩子页（Docs 仓；随 X-3、R-2 一起写） | 已完成 | | X-3、R-2。Docs 仓单独提交：`1.guide/13.lifecycle-hooks.md` + `4.migration/2.migrating-to-packages.md`（en/zh）+ 两语言 overview 加行 |
 
 **检查点：Phase 1 结束后停下汇报，等用户确认再进 Phase 2。**
 
@@ -148,9 +149,15 @@ Phase 0 留给本阶段的两个待决项：问题 Q1（`ConsoleEntry.macro` / `
 | --- | --- | --- | --- | --- |
 | A-P0-1 | `core.keybinds` 覆盖表是否随 autoload 一起迁键 | 迁。它与 autoload 同为按名键控的持久化状态，且 Phase 0 之后仍被 `effectiveKey` 读取；不迁则现有覆盖静默失效 | 不迁（§8.2 表未列） | P0 |
 | A-P0-2 | 清单式按键在原版里的映射名 | 改为 `neomacros.script.<package_id>`。否则同名不同 author 的按键包在 `FabricInputPort` 里撞 id | 维持 `neomacros.script.<name>` | P0 |
-| A-P0-3 | Phase 0 里线上显示字段用什么 | 保持清单 `name`（`MacroView.name`、`TaskEntry.macro`、`ConsoleEntry.macro`、`ScriptMemory.name`、`EvalExecution.macro`、`NetworkEntry.initiator`）。本阶段只改查找键，不动 web 契约；后三个字段是否改成 package id 是待决问题 Q1，R-8 开工前定 | Phase 0 就把显示字段一并改成 package id | P0 |
+| A-P0-3 | Phase 0 里线上显示字段用什么 | 保持清单 `name`（`MacroView.name`、`TaskEntry.macro`、`ConsoleEntry.macro`、`ScriptMemory.name`、`EvalExecution.macro`、`NetworkEntry.initiator`）。本阶段只改查找键，不动 web 契约。后三个字段已由用户裁定并入 R-8（改为 package id） | Phase 0 就把显示字段一并改成 package id | P0 |
 | A-P0-4 | 命令与 Web API 收到裸名、`category:name` 这类旧拼法时怎么办 | package id 精确命中优先；旧拼法只在恰好匹配一个脚本时解析，否则视为找不到 | 一律拒绝旧拼法 | P0；R-9 定去留 |
 | A-P0-5 | e2e 夹具收口放在哪个任务 | 放在 K-4 提前做：44 个写入点委托 `e2e.harness.ScriptFixtures.write`，直接产出 package_id 格式（原状是 41/42 写旧格式、靠发现期迁移拿身份） | 按 §11 原样留到 X-4 | P0 |
+| A-P1-1 | 待迁移按键包的旧映射名是否继续登记 | 继续预登记 `neomacros.script.<id>`（只登记、不挂回调），迁移完成后停止。原版只对已登记的 KeyMapping 保存/恢复键位（§15.1），不登记则升级后第一次 `options.save()` 就把玩家改键抹掉，§10.4「迁移读到原版现值」的前提被破坏 | 不登记，接受改键丢失 | P1 |
+| A-P1-2 | `legacy_startup`（清单 current、入口仍导出 startup/dispose）的迁移计划按什么语义改写 | 按 services 语义：清单不动，`export { startup as onLoad }` + dispose→onUnload。清单是 current 就没有清单式触发；旧宿主对这类包的唯一行为就是加载后调用 startup 不等待 | 让用户手改（拒收 `startup_not_found` 之类的外无此状态） | P1 |
+| A-P1-3 | `InputPort` 新登记方法的命名 | `ensureKeyMapping`（草案 `registerKeyMapping`）。buildSrc 给 pre-1.21.11 节点做 fabric-api token 改名 `registerKeyMapping→registerKeyBinding`（NeomacrosNode.kt:67），端口方法撞名会被整文件改名，接口与实现脱节 | 避开改名规则改 `KeyMappingHelper` 那行（侵入构建脚本） | P1 |
+| A-P1-4 | Controls 里包键位的显示名 | `KeybindLabelMixin` 挂 `ClientLanguage.getOrDefault`：包声明的 `label` 优先，否则 `<package_id>/<name>`；非 `neomacros.key.*` 键不受影响。方案只定了 translation key | 显示原始 translation key | P1 |
+| A-P1-5 | 旧 `neomacro.yml` 在文件 API 里的保护级别 | 与 manifest 同等保护（禁删禁移），但包内已有合法 current `neomacro.json` 时允许删——否则迁移器自己删不了它、用户也无法手动改格式 | 一律禁删（迁移器走内部通道绕过） | P1 |
+| A-P1-6 | 迁移/待迁移的错误码 | 409 `needs_migration`（enable/start/reload/stop on 待迁移包）、409 `migration_not_needed`（对 current 包调迁移）、409 `migration_not_applicable`（计划不可应用）。§9.3 只定了 needs_migration | 复用 `conflict` 一个码 | P1 |
 
 ## 需要真机或用户本人操作的验证项
 
@@ -163,3 +170,9 @@ Phase 0 留给本阶段的两个待决项：问题 Q1（`ConsoleEntry.macro` / `
 | RM-3 | P0 | 清单式按键包改键后重启保留，Controls 里条目不累积 | 改键 → 重启 → 保留；重载包、再改键、卸载包之后条目不累积。注意：开发版玩家在旧键名 `neomacros.script.<name>` 下的改键会失效 | A-P0-2 | 未验证 |
 | RM-4 | P0 | 同名不同 author 的两个按键包共存 | 两个都启用，Controls 里各一条、互不覆盖，各自的键触发各自的包 | K-3、A-P0-2 | 未验证 |
 | RM-5 | P0 | 命令与对话框的观感 | `/neomacros list`、enable / disable / reload 反馈、权限对话框显示 package id；裸名调用命令在只有一个同名包时仍可用，有两个同名包时看提示 | K-1、A-P0-4 | 未验证 |
+| RM-6 | P1 | `bindKey` 改键后重启保留；重载/卸载包后 Controls 条目不累积 | 绑定→Controls 改键→重启→键保留；反复 reload / unload 后数 Controls 条目 | R-5 | 未验证 |
+| RM-7 | P1 | Controls 里包键位的显示名与 label | 看 `neomacros.key.<package_id>.<name>` 条目显示为 `<package_id>/<name>` 或 options.label；中文 label 正常 | R-5、A-P1-4 | 未验证 |
+| RM-8 | P1 | 迁移读到原版 Controls 现值；迁移后旧条目消失、新条目保留玩家的键 | 给旧格式按键包在 Controls 改键→迁移→bindKey 行里的键 = 玩家的键；Controls 里旧 `neomacros.script.*` 消失、新条目在同一键上 | X-3、A-P1-1 | 未验证 |
+| RM-9 | P1 | `/neomacros list` 三段、`/neomacros migrate` 观感、启动提示行 | 造一个旧格式包，看三段列表、迁移命令输出、聊天提示行点击跳转 | R-9 | 未验证 |
+| RM-10 | P1 | 三个官方示例在真机上加载运行 | 全新 `macros/` 启动：J 键聊天、进世界问候、每 5 分钟 uptime | R-10 | 未验证 |
+| RM-11 | P1 | 编辑器连新 mod 的实际行为 | 编辑器还没实现 `meta.contract` 门（Phase 5 D-17），连接后行为待观察 | R-8 | 未验证 |

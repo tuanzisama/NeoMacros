@@ -7,20 +7,21 @@ import java.nio.file.Path;
 import java.util.List;
 
 /**
- * Creates the macros folder on first install and seeds one runnable example
- * per script type. Seeding happens only when the macros root itself is
- * missing, so deleting a single example is stable across restarts while
- * deleting the whole root resets to a fresh install.
+ * Creates the macros folder on first install and seeds three runnable
+ * example packages (a key binding, an event subscription, a periodic
+ * timer). Seeding happens only when the macros root itself is missing, so
+ * deleting a single example is stable across restarts while deleting the
+ * whole root resets to a fresh install.
  */
 public final class ExampleSeeder {
 
     /** Example files below {@code /neomacros-examples/} on the classpath. */
     private static final List<String> EXAMPLE_FILES = List.of(
-            "example.hello_key/neomacro.yml",
+            "example.hello_key/neomacro.json",
             "example.hello_key/index.js",
-            "example.hello_world/neomacro.yml",
+            "example.hello_world/neomacro.json",
             "example.hello_world/index.js",
-            "example.uptime/neomacro.yml",
+            "example.uptime/neomacro.json",
             "example.uptime/index.js");
 
     private ExampleSeeder() {
@@ -31,7 +32,7 @@ public final class ExampleSeeder {
         if (!Files.isDirectory(macrosRoot)) {
             seedExamples(macrosRoot);
             info.accept("first install: created " + macrosRoot.getFileName()
-                    + " with example macros (keypress/event/services)");
+                    + " with three example packages (key binding, event, timer)");
             return true;
         }
         return false;

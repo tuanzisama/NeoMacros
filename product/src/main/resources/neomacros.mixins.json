@@ -46,6 +46,7 @@
     ,"AbstractRecipeBookScreenAccessor"
     ,"RecipeBookComponentAccessor"
     ,"StackedItemContentsAccessor"
+    ,"KeybindLabelMixin"
   ],
   "injectors": {
     "defaultRequire": 1

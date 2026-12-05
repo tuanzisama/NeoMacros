@@ -140,7 +140,14 @@ public final class CommandApi {
                 original.accept(new Object[]{new CommandContext(parsed, remainder)});
             });
         }
-        return registry.register(prepared);
+        Object registered = registry.register(prepared);
+        // Attributed to the loading package, for the runtime registry's list.
+        ink.tuanzi.neomacros.core.module.LoadedModule owner =
+                ink.tuanzi.neomacros.core.api.bindgen.LoadTracker.current();
+        if (owner != null && registered instanceof String name) {
+            owner.trackCommand(name);
+        }
+        return registered;
     }
 
     /**
@@ -154,6 +161,11 @@ public final class CommandApi {
     public void unregister(@ApiType("string") Object handleOrName) {
         if (handleOrName instanceof String name) {
             registry.unregister(name);
+            ink.tuanzi.neomacros.core.module.LoadedModule owner =
+                    ink.tuanzi.neomacros.core.api.bindgen.LoadTracker.current();
+            if (owner != null) {
+                owner.forgetCommand(name);
+            }
         }
     }
 

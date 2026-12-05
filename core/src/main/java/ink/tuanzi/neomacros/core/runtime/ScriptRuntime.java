@@ -120,6 +120,11 @@ public final class ScriptRuntime implements AutoCloseable {
         this.errorHandler = handler != null ? handler : t -> { };
     }
 
+    /** Reports one host-side script failure (a lifecycle hook that rejected) to the error sink. */
+    public void reportScriptError(Throwable error) {
+        reportError(error);
+    }
+
     void reportError(Throwable error) {
         try {
             errorHandler.accept(error);

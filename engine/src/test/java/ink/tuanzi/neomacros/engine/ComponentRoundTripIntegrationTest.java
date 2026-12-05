@@ -89,11 +89,16 @@ class ComponentRoundTripIntegrationTest {
             ModuleManager manager, String name, String source) throws Exception {
         String slug = ink.tuanzi.neomacros.core.module.manifest.PackageIdMigrator.slug(name);
         String pkgId = "test." + slug;
-        Path folder = scriptsDir.resolve("event").resolve(pkgId);
+        Path folder = scriptsDir.resolve(pkgId);
         Files.createDirectories(folder);
-        Files.writeString(folder.resolve("neomacro.yml"),
-                "package_id: " + pkgId + "\nname: " + slug + "\nversion: 1.0.0\nauthor: test\n"
-                        + "config:\n  event:\n    on: [tick]\n");
+        Files.writeString(folder.resolve("neomacro.json"), String.join("\n",
+                "{",
+                "  \"package_id\": \"" + pkgId + "\",",
+                "  \"name\": \"" + slug + "\",",
+                "  \"version\": \"1.0.0\",",
+                "  \"author\": \"test\"",
+                "}",
+                ""));
         Files.writeString(folder.resolve("index.js"), source);
         return manager.discover().stream()
                 .filter(e -> e.id().equals(pkgId))
@@ -130,6 +135,5 @@ class ComponentRoundTripIntegrationTest {
             "neo.chat.log(comp);",
             "neo.chat.actionbar(new neo.Component('bar').build());",
             "neo.chat.say(new neo.Component('srv').build());",
-            "",
-            "export function startup() {}");
+            "");
 }

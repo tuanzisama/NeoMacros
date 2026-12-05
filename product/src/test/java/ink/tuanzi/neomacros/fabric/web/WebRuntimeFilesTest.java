@@ -11,8 +11,10 @@ import ink.tuanzi.neomacros.fabric.web.auth.Nm1Verifier;
 import ink.tuanzi.neomacros.fabric.web.http.ApiError;
 import ink.tuanzi.neomacros.fabric.web.sse.PanelEvents;
 import ink.tuanzi.neomacros.fabric.web.sse.SseHub;
+import ink.tuanzi.neomacros.core.module.legacy.LegacyMigrator;
 import ink.tuanzi.neomacros.fabric.web.v1.FilesResponse;
-import ink.tuanzi.neomacros.fabric.web.v1.MacroCategory;
+import ink.tuanzi.neomacros.fabric.web.v1.MacroCompat;
+import ink.tuanzi.neomacros.fabric.web.v1.MacroLifecycle;
 import ink.tuanzi.neomacros.fabric.web.v1.MacroView;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -82,28 +85,56 @@ class WebRuntimeFilesTest {
         return runtime;
     }
 
-    /** Writes one flat macro folder declaring its type ({@code tester.<name>}). */
-    private static void writeMacro(Path root, String category, String name)
-            throws IOException {
-        writeMacro(root, category, name, "tester");
+    /** A backend whose vanilla key lookup (the migration's first key source) answers through {@code vanillaKey}. */
+    private WebRuntime backendWith(java.util.function.Function<String, String> vanillaKey) {
+        WebRuntime runtime = new WebRuntime(modules, options, config, root, null, events, "0.0.0-test",
+                "26.3", new ink.tuanzi.neomacros.core.task.TaskRegistry(),
+                ink.tuanzi.neomacros.core.api.KeybindRegistryStore.inMemory(), vanillaKey,
+                temp.resolve("migration-backup"));
+        modules.onFolderChange(runtime::folderChanged);
+        return runtime;
     }
 
-    /** Writes one flat macro folder declaring its type ({@code <author>.<name>}). */
-    private static void writeMacro(Path root, String category, String name, String author)
+    /** The entry source of a fixture package that registers nothing. */
+    private static final String IDLE_ENTRY = "// initial\n";
+
+    /** Writes one current package folder ({@code tester.<name>}). */
+    private static void writeMacro(Path root, String name) throws IOException {
+        writeMacro(root, name, "tester");
+    }
+
+    /** Writes one current package folder ({@code <author>.<name>}) with a strict JSON manifest. */
+    private static void writeMacro(Path root, String name, String author) throws IOException {
+        writeMacro(root, name, author, IDLE_ENTRY);
+    }
+
+    private static void writeMacro(Path root, String name, String author, String entry)
             throws IOException {
         String pkgId = author + "." + name;
         Path folder = root.resolve(pkgId);
         Files.createDirectories(folder);
-        String config = switch (category) {
-            case "keypress" -> "config:\n  keypress: {}\n";
-            case "event" -> "config:\n  event:\n    on: [game:start]\n";
-            default -> "";
-        };
+        Files.writeString(folder.resolve("neomacro.json"), manifest(pkgId, name, author));
+        Files.writeString(folder.resolve("index.js"), entry);
+    }
+
+    private static String manifest(String pkgId, String name, String author) {
+        return "{\n  \"package_id\": \"" + pkgId + "\",\n  \"name\": \"" + name
+                + "\",\n  \"version\": \"1.0.0\",\n  \"author\": \"" + author + "\"\n}\n";
+    }
+
+    /**
+     * Writes one package that predates the package model: a {@code neomacro.yml}
+     * declaring its type and config block, beside the given entry source.
+     */
+    private static void writeLegacyMacro(Path root, String name, String author, String category,
+                                         String config, String entry) throws IOException {
+        String pkgId = author + "." + name;
+        Path folder = root.resolve(pkgId);
+        Files.createDirectories(folder);
         Files.writeString(folder.resolve("neomacro.yml"),
-                "package_id: \"" + pkgId + "\"\nname: \"" + name
-                        + "\"\nversion: \"1.0.0\"\nauthor: \"" + author + "\"\n"
-                        + "category: \"" + category + "\"\n" + config);
-        Files.writeString(folder.resolve("index.js"), "// initial\n");
+                "package_id: \"" + pkgId + "\"\nname: \"" + name + "\"\nversion: \"1.0.0\"\nauthor: \""
+                        + author + "\"\ncategory: \"" + category + "\"\n" + config);
+        Files.writeString(folder.resolve("index.js"), entry);
     }
 
     /** Asserts the call fails with the given ApiError status. */
@@ -153,7 +184,7 @@ class WebRuntimeFilesTest {
         Path outside = temp.resolve("outside");
         Files.createDirectories(outside);
         Files.writeString(outside.resolve("secret.txt"), "secret");
-        writeMacro(root, "event", "auto_welcome");
+        writeMacro(root, "auto_welcome");
         Path link = root.resolve("tester.auto_welcome").resolve("link.js");
         boolean created = false;
         try {
@@ -183,7 +214,7 @@ class WebRuntimeFilesTest {
 
     @Test
     void readsServeContentEtagAnd404() throws IOException {
-        writeMacro(root, "event", "auto_welcome");
+        writeMacro(root, "auto_welcome");
         byte[] content = "chat.log('hello');".getBytes(StandardCharsets.UTF_8);
         Files.write(root.resolve("tester.auto_welcome/index.js"), content);
         WebRuntime backend = backend();
@@ -207,7 +238,7 @@ class WebRuntimeFilesTest {
 
     @Test
     void listingServesFolderRelativePosixPathsManifestFirst() throws IOException {
-        writeMacro(root, "event", "auto_welcome");
+        writeMacro(root, "auto_welcome");
         Path folder = root.resolve("tester.auto_welcome");
         Files.createDirectories(folder.resolve("lib/nested"));
         Files.createDirectories(folder.resolve("zz-empty"));
@@ -217,7 +248,7 @@ class WebRuntimeFilesTest {
         Files.writeString(folder.resolve("alpha.md"), "# a\n");
         WebRuntime backend = backend();
         FilesResponse files = backend.listFiles("tester.auto_welcome");
-        assertEquals(List.of("neomacro.yml", "alpha.md", "index.js",
+        assertEquals(List.of("neomacro.json", "alpha.md", "index.js",
                 "lib/nested/deep.js", "lib/util.mjs", "zebra.txt"), files.files());
         // Empty directories are listed too (the panel's mkdir needs them).
         assertEquals(List.of("lib", "lib/nested", "zz-empty"), files.dirs());
@@ -230,10 +261,10 @@ class WebRuntimeFilesTest {
 
     @Test
     void listingAScaffoldServesManifestAndEntryOnly() throws IOException {
-        writeMacro(root, "event", "bare");
+        writeMacro(root, "bare");
         WebRuntime backend = backend();
         // Directory entries never appear; just the two scaffold files.
-        assertEquals(List.of("neomacro.yml", "index.js"),
+        assertEquals(List.of("neomacro.json", "index.js"),
                 backend.listFiles("tester.bare").files());
     }
 
@@ -241,7 +272,7 @@ class WebRuntimeFilesTest {
 
     @Test
     void writesRoundTripThroughIfMatch() throws IOException {
-        writeMacro(root, "event", "auto_welcome");
+        writeMacro(root, "auto_welcome");
         WebRuntime backend = backend();
         byte[] first = "v1".getBytes(StandardCharsets.UTF_8);
         assertNotNull(backend.writeFile("tester.auto_welcome/index.js", first, null));
@@ -289,7 +320,7 @@ class WebRuntimeFilesTest {
 
     @Test
     void webWritesAnnounceThemselvesAsWebNotDisk() throws IOException {
-        writeMacro(root, "event", "auto_welcome");
+        writeMacro(root, "auto_welcome");
         WebRuntime backend = backend();
         assertNullError(backend.writeFile("tester.auto_welcome/index.js",
                 "v2".getBytes(StandardCharsets.UTF_8), null));
@@ -303,7 +334,7 @@ class WebRuntimeFilesTest {
 
     @Test
     void diskChangesAreAnnouncedAsDisk() throws IOException {
-        writeMacro(root, "event", "auto_welcome");
+        writeMacro(root, "auto_welcome");
         backend();
         modules.checkForChanges();
         frames.reset();
@@ -321,7 +352,7 @@ class WebRuntimeFilesTest {
 
     @Test
     void anEmptyDirectoryShowsUpInTheWatchAndAnnouncesStructure() throws IOException {
-        writeMacro(root, "event", "auto_welcome");
+        writeMacro(root, "auto_welcome");
         WebRuntime backend = backend();
         modules.checkForChanges();
         frames.reset();
@@ -337,7 +368,7 @@ class WebRuntimeFilesTest {
 
     @Test
     void aVanishedMacroFolderAnnouncesTheStructuralChange() throws IOException {
-        writeMacro(root, "event", "doomed");
+        writeMacro(root, "doomed");
         backend();
         modules.checkForChanges();
         frames.reset();
@@ -351,7 +382,7 @@ class WebRuntimeFilesTest {
 
     @Test
     void panelCausedScansDoNotEchoDiskEvents() throws IOException {
-        writeMacro(root, "event", "auto_welcome");
+        writeMacro(root, "auto_welcome");
         WebRuntime backend = backend();
         modules.checkForChanges();
         frames.reset();
@@ -383,7 +414,7 @@ class WebRuntimeFilesTest {
 
     @Test
     void deleteRemovesSubtreesButProtectsManifestsAndMacroFolders() throws IOException {
-        writeMacro(root, "event", "doomed");
+        writeMacro(root, "doomed");
         Path folder = root.resolve("tester.doomed");
         Files.createDirectories(folder.resolve("lib/nested"));
         Files.writeString(folder.resolve("lib/old.js"), "// old\n");
@@ -396,7 +427,7 @@ class WebRuntimeFilesTest {
 
         // The manifest, the macro folder itself, and any stray outside macro
         // folders are all protected.
-        expect(403, () -> backend.deleteFile("tester.doomed/neomacro.yml"));
+        expect(403, () -> backend.deleteFile("tester.doomed/neomacro.json"));
         expect(403, () -> backend.deleteFile("tester.doomed"));
         Files.createDirectories(root.resolve("stray-dir"));
         expect(403, () -> backend.deleteFile("stray-dir"));
@@ -413,8 +444,8 @@ class WebRuntimeFilesTest {
 
     @Test
     void moveRenamesFilesAndDirsInsideOneMacroOnly() throws IOException {
-        writeMacro(root, "event", "mover");
-        writeMacro(root, "event", "other");
+        writeMacro(root, "mover");
+        writeMacro(root, "other");
         Path folder = root.resolve("tester.mover");
         Files.createDirectories(folder.resolve("lib"));
         Files.writeString(folder.resolve("lib/util.mjs"), "export {};\n");
@@ -435,15 +466,15 @@ class WebRuntimeFilesTest {
         assertFalse(announced.contains("\"by\":\"disk\""), announced);
 
         // Protections: manifests, macro folders, cross-macro, stray targets.
-        expect(403, () -> backend.moveFile("tester.mover/neomacro.yml", "tester.mover/x.yml"));
-        expect(403, () -> backend.moveFile("tester.mover/neomacro.yml", "tester.other/x.yml"));
+        expect(403, () -> backend.moveFile("tester.mover/neomacro.json", "tester.mover/x.yml"));
+        expect(403, () -> backend.moveFile("tester.mover/neomacro.json", "tester.other/x.yml"));
         expect(403, () -> backend.moveFile("tester.mover/index.js", "tester.other/index.js"));
         expect(403, () -> backend.moveFile("tester.mover/index.js", "stray.js"));
         expect(403, () -> backend.moveFile("tester.mover", "tester.mover2"));
 
         // Missing source, existing target, self-nesting, whitelist, whitespace.
         expect(404, () -> backend.moveFile("tester.mover/missing.js", "tester.mover/x.js"));
-        expect(409, () -> backend.moveFile("tester.mover/index.js", "tester.mover/neomacro.yml"));
+        expect(409, () -> backend.moveFile("tester.mover/index.js", "tester.mover/neomacro.json"));
         expect(409, () -> backend.moveFile("tester.mover/index.js", "tester.mover/index.js"));
         expect(422, () -> backend.moveFile("tester.mover/index.js", "tester.mover/evil.exe"));
         expect(422, () -> backend.moveFile("tester.mover/index.js", "tester.mover/bad name.js"));
@@ -452,7 +483,7 @@ class WebRuntimeFilesTest {
 
     @Test
     void mkdirCreatesRecursivelyInsideMacrosOnly() throws IOException {
-        writeMacro(root, "event", "maker");
+        writeMacro(root, "maker");
         WebRuntime backend = backend();
         backend.makeDirectory("tester.maker/a/b/c");
         assertTrue(Files.isDirectory(root.resolve("tester.maker/a/b/c")));
@@ -468,69 +499,80 @@ class WebRuntimeFilesTest {
     // ---- create --------------------------------------------------------------
 
     @Test
-    void createMacroScaffoldsAParsableMacro() throws IOException {
+    void createMacroScaffoldsACurrentPackage() throws IOException {
         WebRuntime backend = backend();
-        MacroView view = backend.createMacro("event", "tuanzi", "shop_reporter", "Counts shop visits");
+        MacroView view = backend.createMacro("tuanzi", "shop_reporter", "Counts shop visits", null);
         assertEquals("tuanzi.shop_reporter", view.id());
         assertEquals("tuanzi.shop_reporter", view.packageId());
         assertEquals("0.0.1", view.version());
-        assertEquals("world", view.lifecycle().name());
+        // No lifecycle asked for: the default is world.
+        assertEquals(MacroLifecycle.world, view.lifecycle());
+        assertEquals(MacroCompat.ok, view.compat());
         Path folder = root.resolve("tuanzi.shop_reporter");
-        MacroManifest manifest = ManifestParser.parse(folder, message -> { });
+        String manifestText = Files.readString(folder.resolve("neomacro.json"));
+        // A strict JSON manifest, and nothing of the old model inside it.
+        assertFalse(Files.exists(folder.resolve("neomacro.yml")));
+        MacroManifest manifest = ManifestParser.parseText(manifestText, "neomacro.json", message -> { });
         assertEquals("tuanzi.shop_reporter", manifest.packageId());
         assertEquals("shop_reporter", manifest.name());
         assertEquals("0.0.1", manifest.version());
         assertEquals("tuanzi", manifest.author());
         assertEquals("Counts shop visits", manifest.description());
-        assertTrue(Files.readString(folder.resolve("index.js")).contains("shop_reporter"));
+        assertEquals(ink.tuanzi.neomacros.core.module.ScriptMeta.Lifecycle.WORLD,
+                manifest.lifecycleOrDefault());
+        assertFalse(manifestText.contains("category"));
+        assertFalse(manifestText.contains("\"config\""));
+        // The entry template carries the lifecycle hooks and no startup.
+        String entry = Files.readString(folder.resolve("index.js"));
+        assertTrue(entry.contains("export function onLoad()"), entry);
+        assertTrue(entry.contains("export function onUnload()"), entry);
+        assertFalse(entry.contains("startup"), entry);
 
         // Package-id duplicates and on-disk collisions.
-        expect(409, () -> backend.createMacro("keypress", "tuanzi", "shop_reporter", null));
+        expect(409, () -> backend.createMacro("tuanzi", "shop_reporter", null, null));
         Files.createDirectories(root.resolve("tuanzi.ghost"));
-        expect(409, () -> backend.createMacro("event", "tuanzi", "ghost", null));
+        expect(409, () -> backend.createMacro("tuanzi", "ghost", null, null));
         // Another author may reuse the bare name: only the package id is unique.
-        MacroView twin = backend.createMacro("keypress", "otherdev", "shop_reporter", null);
+        MacroView twin = backend.createMacro("otherdev", "shop_reporter", null, "manual");
         assertEquals("otherdev.shop_reporter", twin.packageId());
         assertEquals("shop_reporter", twin.name());
-        expect(422, () -> backend.createMacro("event", "tuanzi", "bad-name", null));
-        expect(422, () -> backend.createMacro("event", "BadAuthor", "ok_name", null));
-        expect(422, () -> backend.createMacro("event", "tuanzi", "bad name", null));
-        expect(422, () -> backend.createMacro("event", "tuanzi", "a/b", null));
-        expect(422, () -> backend.createMacro("nope", "tuanzi", "valid_name", null));
-        expect(422, () -> backend.createMacro("event", "tuanzi", null, null));
-        expect(422, () -> backend.createMacro("event", null, "valid_name", null));
-    }
-
-    @Test
-    void aNameThatYamlWouldCoerceStaysAString() throws IOException {
-        WebRuntime backend = backend();
-        backend.createMacro("keypress", "tuanzi", "on", null);
-        MacroManifest manifest = ManifestParser.parse(
-                root.resolve("tuanzi.on"), message -> { });
-        assertEquals("on", manifest.name());
-        assertEquals("tuanzi.on", manifest.packageId());
+        assertEquals(MacroLifecycle.manual, twin.lifecycle());
+        assertEquals(MacroLifecycle.always, backend.createMacro("tuanzi", "always_on", null, "Always")
+                .lifecycle());
+        expect(422, () -> backend.createMacro("tuanzi", "bad-name", null, null));
+        expect(422, () -> backend.createMacro("BadAuthor", "ok_name", null, null));
+        expect(422, () -> backend.createMacro("tuanzi", "bad name", null, null));
+        expect(422, () -> backend.createMacro("tuanzi", "a/b", null, null));
+        expect(422, () -> backend.createMacro("tuanzi", "valid_name", null, "sometimes"));
+        expect(422, () -> backend.createMacro("tuanzi", null, null, null));
+        expect(422, () -> backend.createMacro(null, "valid_name", null, null));
     }
 
     // ---- delete --------------------------------------------------------------
 
     @Test
     void deleteMacroRemovesFolderAndPersistedState() throws IOException {
-        writeMacro(root, "event", "doomed");
+        writeMacro(root, "doomed");
         WebRuntime backend = backend();
         // Persisted state is keyed by the package id.
         options.autoload = new java.util.LinkedHashMap<>(Map.of("tester.doomed", false));
+        options.deactivatedBy = new java.util.LinkedHashMap<>(Map.of("tester.doomed", "user"));
         options.keybinds = new java.util.LinkedHashMap<>(Map.of("tester.doomed", "key.keyboard.j"));
+        options.packageVersions = new java.util.LinkedHashMap<>(Map.of("tester.doomed", "1.2.3"));
         config.save();
         backend.deleteMacro("tester.doomed");
         assertFalse(Files.exists(root.resolve("tester.doomed")));
         assertFalse(options.autoload.containsKey("tester.doomed"));
+        assertFalse(options.deactivatedBy.containsKey("tester.doomed"));
         assertFalse(options.keybinds.containsKey("tester.doomed"));
+        // A deleted package is a fresh install next time: no recorded version.
+        assertFalse(options.packageVersions.containsKey("tester.doomed"));
         assertFalse(Files.readString(temp.resolve("config.json")).contains("doomed"));
         expect(404, () -> backend.deleteMacro("tester.doomed"));
         expect(404, () -> backend.deleteMacro("never-existed"));
 
         // Bare names resolve too.
-        writeMacro(root, "event", "doomed2");
+        writeMacro(root, "doomed2");
         backend.deleteMacro("doomed2");
         assertFalse(Files.exists(root.resolve("tester.doomed2")));
     }
@@ -538,16 +580,18 @@ class WebRuntimeFilesTest {
     // ---- macro actions -------------------------------------------------------
 
     @Test
-    void macroActionsAcceptLegacyIdsAndBareNames() throws IOException {
-        writeMacro(root, "event", "toggler");
+    void macroActionsAcceptPackageIdsAndBareNames() throws IOException {
+        writeMacro(root, "toggler");
         WebRuntime backend = backend();
-        // A stop on a never-loaded macro is a conflict, not a 404: the id
-        // resolves — including the legacy category/package_id spelling.
+        // A stop on a never-loaded package is a conflict, not a 404: the id
+        // resolves. The pre-flatten category-prefixed spelling is gone with
+        // the types: it names nothing.
         expect(409, () -> backend.macroAction("tester.toggler", "stop"));
-        expect(409, () -> backend.macroAction("event/tester.toggler", "stop"));
+        expect(404, () -> backend.macroAction("event/tester.toggler", "stop"));
         MacroView enabled = backend.macroAction("tester.toggler", "enable");
         assertTrue(enabled.enabled());
-        assertTrue(options.autoload.get("tester.toggler"));
+        // Active by default: enabling writes nothing until it was switched off.
+        assertTrue(options.autoload.getOrDefault("tester.toggler", true));
         MacroView disabled = backend.macroAction("toggler", "disable");
         assertFalse(disabled.enabled());
         assertFalse(options.autoload.get("tester.toggler"));
@@ -556,7 +600,7 @@ class WebRuntimeFilesTest {
 
     @Test
     void bareNameResolvesOnlyWhileItIdentifiesOneMacro() throws IOException {
-        writeMacro(root, "event", "shared");
+        writeMacro(root, "shared");
         WebRuntime backend = backend();
         // One package carries the bare name: it still resolves by it.
         assertTrue(backend.macroAction("shared", "enable").enabled());
@@ -564,23 +608,25 @@ class WebRuntimeFilesTest {
 
         // A second author ships the same bare name: the package id is the key
         // and the shared bare name no longer identifies either package.
-        writeMacro(root, "event", "shared", "other");
+        writeMacro(root, "shared", "other");
         assertEquals(2, backend.snapshot().macros().size());
         expect(404, () -> backend.macroAction("shared", "disable"));
         expect(404, () -> backend.macroAction("event/shared", "disable"));
         expect(404, () -> backend.macroAction("event:shared", "disable"));
+        // The category-prefixed spellings name nothing any more, for files too.
+        expect(404, () -> backend.listFiles("event/tester.shared"));
         // Each package id still addresses exactly its own package.
         assertFalse(backend.macroAction("other.shared", "disable").enabled());
         assertTrue(backend.macroAction("tester.shared", "enable").enabled());
         assertFalse(options.autoload.get("other.shared"));
-        assertTrue(options.autoload.get("tester.shared"));
+        assertTrue(options.autoload.getOrDefault("tester.shared", true));
     }
 
     // ---- reveal ---------------------------------------------------------------
 
     @Test
     void revealValidatesBeforeTheSandbox() throws IOException {
-        writeMacro(root, "event", "auto_welcome");
+        writeMacro(root, "auto_welcome");
         WebRuntime backend = backend();
         // 422 shapes come first: backslash, dot-dot, empty segments, whitespace.
         expect(422, () -> backend.reveal("event\\tester.auto_welcome"));
@@ -599,37 +645,207 @@ class WebRuntimeFilesTest {
         expect(404, () -> backend.reveal("never-existed"));
     }
 
-    // ---- macro move -----------------------------------------------------------
+    // ---- migration -------------------------------------------------------------
 
     @Test
-    void moveMacroRewritesTheTypeAndKeepsTheFolder() throws IOException {
-        writeMacro(root, "keypress", "shop_reporter");
+    void aLegacyPackageIsListedAsNeedingMigrationAndNeverLoads() throws IOException {
+        writeLegacyMacro(root, "quick_kit", "tuanzi", "keypress",
+                "config:\n  keypress:\n    on: keydown\n    key_code: key.keyboard.x\n    modifiers: [alt]\n",
+                "export function startup() {}\n");
         WebRuntime backend = backend();
-        MacroView moved = backend.moveMacro("tester.shop_reporter", "services");
-        assertEquals("tester.shop_reporter", moved.id());
-        assertEquals(MacroCategory.services, moved.category());
-        // The flat folder stays in place; the manifest declares the new type.
-        assertTrue(Files.isDirectory(root.resolve("tester.shop_reporter")));
-        MacroManifest manifest = ManifestParser.parse(
-                root.resolve("tester.shop_reporter"), message -> { });
-        assertEquals("tester.shop_reporter", manifest.packageId());
-        assertEquals("shop_reporter", manifest.name());
-        // Same category is an idempotent no-op.
-        MacroView again = backend.moveMacro("tester.shop_reporter", "services");
-        assertEquals("tester.shop_reporter", again.id());
-        // Error shapes: bad category, unknown macro.
-        expect(422, () -> backend.moveMacro("tester.shop_reporter", "nope"));
-        expect(404, () -> backend.moveMacro("unknown", "event"));
-        // Legacy category-prefixed ids still resolve.
-        MacroView viaLegacyId = backend.moveMacro("tester.shop_reporter", "event");
-        assertEquals(MacroCategory.event, viaLegacyId.category());
+        MacroView view = backend.snapshot().macros().get(0);
+        assertEquals("tuanzi.quick_kit", view.id());
+        assertEquals(MacroCompat.legacy_manifest, view.compat());
+        // The lifecycle the old runtime applied (keypress defaulted to world).
+        assertEquals(MacroLifecycle.world, view.lifecycle());
+        assertFalse(view.running());
+        assertEquals("keypress", view.legacy().kind());
+        assertEquals("keydown", view.legacy().on());
+        assertEquals("key.keyboard.x", view.legacy().key());
+        assertEquals(List.of("alt"), view.legacy().modifiers());
+
+        // Loading actions refuse; stopping and the file API stay open.
+        ApiError enable = expect(409, () -> backend.macroAction("tuanzi.quick_kit", "enable"));
+        assertEquals("needs_migration", enable.code());
+        expect(409, () -> backend.macroAction("tuanzi.quick_kit", "start"));
+        expect(409, () -> backend.macroAction("tuanzi.quick_kit", "reload"));
+        expect(409, () -> backend.macroAction("tuanzi.quick_kit", "stop"));
+        assertFalse(options.autoload.containsKey("tuanzi.quick_kit"));
+        assertNotNull(backend.readFile("tuanzi.quick_kit/index.js"));
+        assertEquals(List.of("neomacro.yml", "index.js"),
+                backend.listFiles("tuanzi.quick_kit").files());
+        // The old manifest stays protected while it is the only one.
+        expect(403, () -> backend.deleteFile("tuanzi.quick_kit/neomacro.yml"));
+
+        // A current package is not offered for migration.
+        writeMacro(root, "current");
+        ApiError notNeeded = expect(409, () -> backend.migrationPlan("tester.current"));
+        assertEquals("migration_not_needed", notNeeded.code());
+    }
+
+    @Test
+    void migrationPlansAndAppliesWithABackupOutsideTheMacrosRoot() throws IOException {
+        writeLegacyMacro(root, "quick_kit", "tuanzi", "keypress",
+                "config:\n  keypress:\n    on: keydown\n    key_code: key.keyboard.x\n    modifiers: [alt]\n",
+                "// Official example\nexport function startup() {\n  neo.chat.log('hi');\n}\n");
+        // The player rebound the key in the old controls menu; the pre-0.9 override exists too.
+        options.keybinds = new java.util.LinkedHashMap<>(
+                Map.of("tuanzi.quick_kit", "key.keyboard.y"));
+        config.save();
+        // The vanilla controls menu still holds the key the player chose.
+        WebRuntime backend = backendWith(name -> name.equals("neomacros.script.tuanzi.quick_kit")
+                ? "key.keyboard.vanilla" : null);
+        ink.tuanzi.neomacros.fabric.web.v1.MigrationPlan plan = backend.migrationPlan("tuanzi.quick_kit");
+        assertTrue(plan.applicable());
+        assertEquals("neomacro.yml", plan.manifestFileName());
+        assertEquals(MacroLifecycle.world, plan.lifecycle());
+        assertEquals("1.0.0", plan.version());
+        assertFalse(plan.deactivateAfter());
+        assertTrue(plan.manifestAfter().contains("\"package_id\": \"tuanzi.quick_kit\""), plan.manifestAfter());
+        assertTrue(plan.manifestAfter().contains("\"engines\""), plan.manifestAfter());
+        // The vanilla key wins over the override and the manifest key.
+        assertTrue(plan.entryAfter().contains(
+                "neo.input.bindKey('main', 'key.keyboard.vanilla', startup, { on: 'keydown', modifiers: ['alt'] });"),
+                plan.entryAfter());
+        assertFalse(plan.entryAfter().contains("export function startup"), plan.entryAfter());
+        // Nothing was written by the plan.
+        assertTrue(Files.exists(root.resolve("tuanzi.quick_kit/neomacro.yml")));
+        assertEquals("package_id: \"tuanzi.quick_kit\"",
+                Files.readString(root.resolve("tuanzi.quick_kit/neomacro.yml")).lines().findFirst().orElse(""));
+
+        ink.tuanzi.neomacros.fabric.web.v1.MigrationResult result = backend.applyMigration("tuanzi.quick_kit");
+        Path folder = root.resolve("tuanzi.quick_kit");
+        assertFalse(Files.exists(folder.resolve("neomacro.yml")));
+        assertTrue(Files.exists(folder.resolve("neomacro.json")));
+        assertEquals(plan.entryAfter(), Files.readString(folder.resolve("index.js")));
+        assertEquals(MacroCompat.ok, result.macro().compat());
+        assertEquals(MacroCompat.ok, backend.snapshot().macros().get(0).compat());
+        // The pre-0.9 key override has nothing left to override.
+        assertFalse(options.keybinds.containsKey("tuanzi.quick_kit"));
+        // The version is recorded, so the first load is no onInstall.
+        assertEquals("1.0.0", options.packageVersions.get("tuanzi.quick_kit"));
+        // The originals sit outside the macros root, under the package id.
+        Path backupDir = Path.of(result.backupDir());
+        assertFalse(backupDir.startsWith(root));
+        assertEquals("package_id: \"tuanzi.quick_kit\"",
+                Files.readString(backupDir.resolve("neomacro.yml")).lines().findFirst().orElse(""));
+        assertTrue(Files.readString(backupDir.resolve("index.js")).contains("export function startup"));
+        assertTrue(frames.toString(StandardCharsets.UTF_8).contains("event: macros:changed"));
+    }
+
+    @Test
+    void aServicePackageKeepsItsLifecycleAndStaysOffWhenAutostartWasFalse() throws IOException {
+        writeLegacyMacro(root, "coord_hud", "tuanzi", "services",
+                "config:\n  service:\n    autostart: false\n",
+                "export function startup() {}\nexport function dispose() {}\n");
+        WebRuntime backend = backend();
+        ink.tuanzi.neomacros.fabric.web.v1.MigrationPlan plan = backend.migrationPlan("tuanzi.coord_hud");
+        assertTrue(plan.applicable());
+        assertEquals(MacroLifecycle.always, plan.lifecycle());
+        assertTrue(plan.deactivateAfter());
+        assertTrue(plan.manifestAfter().contains("\"lifecycle\": \"always\""), plan.manifestAfter());
+        assertTrue(plan.entryAfter().endsWith(
+                "// --- migrated by NeoMacros 0.9 ---\n"
+                + "export { startup as onLoad, dispose as onUnload };\n"), plan.entryAfter());
+        backend.applyMigration("tuanzi.coord_hud");
+        assertEquals(false, options.autoload.get("tuanzi.coord_hud"));
+        assertEquals(ink.tuanzi.neomacros.core.module.ActivationTable.USER,
+                options.deactivatedBy.get("tuanzi.coord_hud"));
+    }
+
+    @Test
+    void anEventPackageGainsOneSubscriptionLinePerEvent() throws IOException {
+        writeLegacyMacro(root, "greeter", "tuanzi", "event",
+                "config:\n  event:\n    on: [world:join, game:start]\n",
+                "export function startup(ev) {}\n");
+        WebRuntime backend = backend();
+        ink.tuanzi.neomacros.fabric.web.v1.MigrationPlan plan = backend.migrationPlan("tuanzi.greeter");
+        assertTrue(plan.applicable());
+        assertTrue(plan.entryAfter().contains("function startup(ev) {}"), plan.entryAfter());
+        assertTrue(plan.entryAfter().contains("neo.events.on('world:join', startup);"), plan.entryAfter());
+        assertTrue(plan.entryAfter().contains("neo.events.on('game:start', startup);"), plan.entryAfter());
+        // Not applicable: the old entry declares no startup at all.
+        Files.writeString(root.resolve("tuanzi.greeter/index.js"), "neo.chat.log('no hooks');\n");
+        ink.tuanzi.neomacros.fabric.web.v1.MigrationPlan broken = backend.migrationPlan("tuanzi.greeter");
+        assertFalse(broken.applicable());
+        assertEquals(LegacyMigrator.STARTUP_NOT_FOUND, broken.reason());
+        assertNull(broken.entryAfter());
+        ApiError refused = expect(409, () -> backend.applyMigration("tuanzi.greeter"));
+        assertEquals("migration_not_applicable", refused.code());
+        assertTrue(Files.exists(root.resolve("tuanzi.greeter/neomacro.yml")));
+    }
+
+    @Test
+    void anEntryThatStillExportsStartupIsMigratedWithoutTouchingItsManifest() throws Exception {
+        writeMacro(root, "half_way", "tuanzi", "export function startup() {}\n");
+        Path manifest = root.resolve("tuanzi.half_way/neomacro.json");
+        String manifestBefore = Files.readString(manifest);
+        var adapter = new ink.tuanzi.neomacros.e2e.harness.StubAdapter();
+        var catalog = new ink.tuanzi.neomacros.core.event.EventCatalog();
+        var pool = new ink.tuanzi.neomacros.core.thread.ScriptThreadPool(2);
+        var bus = new ink.tuanzi.neomacros.core.event.EventBus(catalog, Runnable::run);
+        var engine = new ink.tuanzi.neomacros.engine.GraalJsEngine();
+        var runtime = new ink.tuanzi.neomacros.core.runtime.ScriptRuntime(
+                engine, adapter, catalog, bus, pool, 500);
+        var liveModules = new ModuleManager(runtime, new BindingRegistry("26.3"),
+                PermissionView.ALLOW_ALL, root, message -> { });
+        WebRuntime backend = new WebRuntime(
+                liveModules, options, config, root, runtime.mainThread(),
+                events, "0.0.0-test", "26.3", new ink.tuanzi.neomacros.core.task.TaskRegistry());
+        liveModules.onLoad(backend::moduleLoaded);
+        liveModules.onUnload(backend::moduleUnloaded);
+        liveModules.onLoadError(backend::moduleLoadError);
+        try {
+            // Discovery cannot look into the entry: a current manifest passes,
+            // and the load is what rejects the reserved export.
+            assertEquals(MacroCompat.ok, backend.snapshot().macros().get(0).compat());
+            assertTrue(liveModules.loadById("tuanzi.half_way").isEmpty());
+            assertTrue(liveModules.loaded("tuanzi.half_way").isEmpty(), "a rejected entry is unloaded");
+            MacroView rejected = backend.snapshot().macros().get(0);
+            assertEquals(MacroCompat.legacy_startup, rejected.compat());
+            assertNull(rejected.legacy());
+            assertTrue(rejected.error().message().contains("exports startup"), rejected.error().message());
+            // One scan primes the watch, as the tick does long before a migration.
+            liveModules.checkForChanges();
+
+            // Only the code changes: the manifest is current already.
+            ink.tuanzi.neomacros.fabric.web.v1.MigrationPlan plan = backend.migrationPlan("tuanzi.half_way");
+            assertTrue(plan.applicable());
+            assertNull(plan.manifestFileName());
+            assertNull(plan.manifestBefore());
+            assertNull(plan.manifestAfter());
+            assertTrue(plan.entryAfter().contains("export { startup as onLoad };"), plan.entryAfter());
+            ink.tuanzi.neomacros.fabric.web.v1.MigrationResult result = backend.applyMigration("tuanzi.half_way");
+            assertEquals(manifestBefore, Files.readString(manifest));
+            assertEquals(MacroCompat.ok, result.macro().compat());
+            // The scan after the write loads the package like any edited one.
+            assertTrue(result.macro().running());
+            assertTrue(liveModules.loaded("tuanzi.half_way").isPresent());
+        } finally {
+            liveModules.close();
+            runtime.close();
+            pool.close();
+        }
+    }
+
+    @Test
+    void theOldManifestMayGoOnceACurrentOneSitsBesideIt() throws IOException {
+        writeLegacyMacro(root, "by_hand", "tuanzi", "services", "", "export function onLoad() {}\n");
+        Path folder = root.resolve("tuanzi.by_hand");
+        WebRuntime backend = backend();
+        // Deleting it first would leave a package without a manifest.
+        expect(403, () -> backend.deleteFile("tuanzi.by_hand/neomacro.yml"));
+        Files.writeString(folder.resolve("neomacro.json"), manifest("tuanzi.by_hand", "by_hand", "tuanzi"));
+        backend.deleteFile("tuanzi.by_hand/neomacro.yml");
+        assertFalse(Files.exists(folder.resolve("neomacro.yml")));
+        assertEquals(MacroCompat.ok, backend.snapshot().macros().get(0).compat());
     }
 
     // ---- state & migration ----------------------------------------------------
 
     @Test
     void snapshotCarriesTheAbsoluteMacrosRoot() throws IOException {
-        writeMacro(root, "event", "auto_welcome");
+        writeMacro(root, "auto_welcome");
         WebRuntime backend = backend();
         var snapshot = backend.snapshot();
         assertEquals(root.toRealPath().toString(), snapshot.macrosRoot());
@@ -638,7 +854,7 @@ class WebRuntimeFilesTest {
     }
 
     @Test
-    void legacyFolderAutoMigratesDuringSnapshot() throws IOException {
+    void legacyTwoLevelFolderFlattensDuringSnapshotAndWaitsForMigration() throws IOException {
         Path legacy = root.resolve("event/old-welcome");
         Files.createDirectories(legacy);
         Files.writeString(legacy.resolve("neomacro.yml"),
@@ -654,6 +870,10 @@ class WebRuntimeFilesTest {
         assertEquals("alice_dev.old_welcome", view.packageId());
         assertEquals("old_welcome", view.name());
         assertEquals("alice_dev", view.author());
+        // Its manifest is still the pre-0.9 one: it is listed, and waits.
+        assertEquals(MacroCompat.legacy_manifest, view.compat());
+        assertEquals("event", view.legacy().kind());
+        assertEquals(List.of("game:start"), view.legacy().events());
         assertTrue(Files.isDirectory(root.resolve("alice_dev.old_welcome")));
         assertFalse(Files.exists(legacy));
     }
@@ -676,8 +896,7 @@ class WebRuntimeFilesTest {
         assertEquals(404, missingTask.status());
 
         // A task whose package no longer has a folder cannot come back.
-        var orphan = taskRegistry.start("tester.deleted_macro", "deleted-macro",
-                ink.tuanzi.neomacros.core.module.manifest.ScriptCategory.SERVICES, "manual");
+        var orphan = taskRegistry.start("tester.deleted_macro", "manual");
         ApiError missingMacro = assertThrows(ApiError.class,
                 () -> backend.restartTask(orphan.taskId()));
         assertEquals(409, missingMacro.status());
@@ -685,9 +904,7 @@ class WebRuntimeFilesTest {
 
     @Test
     void restartTaskReloadsActiveAndRelaunchesHistoryMacro() throws Exception {
-        writeMacro(root, "services", "heartbeat");
-        Files.writeString(root.resolve("tester.heartbeat/index.js"),
-                "export function startup() {}\n");
+        writeMacro(root, "heartbeat", "tester", "export function onLoad() {}\n");
         var adapter = new ink.tuanzi.neomacros.e2e.harness.StubAdapter();
         var catalog = new ink.tuanzi.neomacros.core.event.EventCatalog();
         var pool = new ink.tuanzi.neomacros.core.thread.ScriptThreadPool(2);
@@ -709,9 +926,8 @@ class WebRuntimeFilesTest {
         try {
             var loaded = liveModules.loadById("tester.heartbeat").orElseThrow();
             long firstId = loaded.taskId();
-            // Services fire startup() once on load (triggers=1); add a second trigger to verify reset.
-            taskRegistry.countTrigger(firstId);
-            assertEquals(2, taskRegistry.task(firstId).orElseThrow().triggerCount());
+            // The row names the package by its package id.
+            assertEquals("tester.heartbeat", taskRegistry.task(firstId).orElseThrow().packageId());
 
             // Restarting an active task moves the old id into history and starts a fresh task.
             backend.restartTask(firstId);
@@ -719,10 +935,9 @@ class WebRuntimeFilesTest {
             assertEquals(1, afterActiveRestart.active().size());
             assertEquals(1, afterActiveRestart.history().size());
             assertEquals(firstId, afterActiveRestart.history().get(0).id());
-            assertEquals(2, afterActiveRestart.history().get(0).triggers());
             long secondId = afterActiveRestart.active().get(0).id();
             assertTrue(secondId > firstId);
-            assertEquals(1, afterActiveRestart.active().get(0).triggers());
+            assertEquals("tester.heartbeat", afterActiveRestart.active().get(0).macro());
 
             // Stopping and restarting the history task relaunches the macro with a new id.
             backend.stopTask(secondId);
@@ -735,11 +950,11 @@ class WebRuntimeFilesTest {
             assertEquals(2, afterHistoryRestart.history().size());
             long thirdId = afterHistoryRestart.active().get(0).id();
             assertTrue(thirdId > secondId);
-            assertEquals("heartbeat", afterHistoryRestart.active().get(0).macro());
+            assertEquals("tester.heartbeat", afterHistoryRestart.active().get(0).macro());
 
             // A broken script surfaces a 409 conflict instead of silently claiming success.
             Files.writeString(root.resolve("tester.heartbeat/index.js"),
-                    "export function startup( {\n");
+                    "export function onLoad( {\n");
             ApiError broken = assertThrows(ApiError.class, () -> backend.restartTask(thirdId));
             assertEquals(409, broken.status());
             assertEquals(0, backend.tasks().active().size());

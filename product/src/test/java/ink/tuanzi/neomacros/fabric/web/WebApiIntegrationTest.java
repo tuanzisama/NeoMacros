@@ -1,5 +1,6 @@
 package ink.tuanzi.neomacros.fabric.web;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
@@ -77,7 +78,6 @@ class WebApiIntegrationTest {
         final List<String> moves = new ArrayList<>();
         final List<String> mkdirs = new ArrayList<>();
         final List<String> reveals = new ArrayList<>();
-        final List<String> macroMoves = new ArrayList<>();
         final List<String> writes = new ArrayList<>();
         final List<String> reads = new ArrayList<>();
         ApiError failure;
@@ -123,21 +123,17 @@ class WebApiIntegrationTest {
             if (task.status() == ink.tuanzi.neomacros.core.task.ScriptTask.Status.RUNNING) {
                 tasks.stop(taskId);
             }
-            tasks.start(task.packageId(), task.macro(), task.category(), "reload");
+            tasks.start(task.packageId(), "reload");
         }
 
         @Override
         public Meta meta() {
-            return new Meta(List.of(1), "0.1.0-test", "26.3", "dev");
+            return new Meta(List.of(1), Meta.CONTRACT, "0.1.0-test", "26.3", "dev");
         }
 
         @Override
         public StateSnapshot snapshot() {
-            var macro = new MacroView("event/you.auto_welcome", "you.auto_welcome",
-                    ink.tuanzi.neomacros.fabric.web.v1.MacroCategory.event, "auto_welcome", "1.0.0", "you",
-                    ink.tuanzi.neomacros.fabric.web.v1.MacroLifecycle.world,
-                    true, false, null, List.of(), List.of(), List.of(), null);
-            return new StateSnapshot(List.of(macro),
+            return new StateSnapshot(List.of(macroView("event/you.auto_welcome", "auto_welcome", false)),
                     new ink.tuanzi.neomacros.fabric.web.v1.ServerInfo(0, 0, "loopback"),
                     "C:\\macros");
         }
@@ -154,10 +150,71 @@ class WebApiIntegrationTest {
                 throw ApiError.notFound("unknown action: " + action);
             }
             actions.add(id + ":" + action);
-            return new MacroView(id, "you.auto_welcome", ink.tuanzi.neomacros.fabric.web.v1.MacroCategory.event,
-                    id.contains("/") ? id.substring(id.indexOf('/') + 1) : id,
-                    "1.0.0", "you", ink.tuanzi.neomacros.fabric.web.v1.MacroLifecycle.world,
-                    true, true, null, List.of(), List.of(), List.of(), null);
+            return macroView(id, "auto-welcome", true);
+        }
+
+        /** One current package as the panel sees it. */
+        private static MacroView macroView(String id, String name, boolean running) {
+            return new MacroView(id, "you.auto_welcome", name, "1.0.0", "you",
+                    ink.tuanzi.neomacros.fabric.web.v1.MacroLifecycle.world,
+                    true, running, ink.tuanzi.neomacros.fabric.web.v1.MacroCompat.ok, null,
+                    List.of(), List.of(), MacroView.TriggerSummary.EMPTY, null);
+        }
+
+        final List<String> runtimeReads = new ArrayList<>();
+        final List<String> migrations = new ArrayList<>();
+
+        @Override
+        public ink.tuanzi.neomacros.fabric.web.v1.RuntimePackage runtimePackage(String id) {
+            if (failure != null) {
+                throw failure;
+            }
+            runtimeReads.add(id);
+            if (!id.equals("event/auto-welcome")) {
+                throw ApiError.notFound("unknown macro: " + id);
+            }
+            return new ink.tuanzi.neomacros.fabric.web.v1.RuntimePackage("you.auto_welcome", true,
+                    List.of("onInstall", "onLoad", "onUnload"),
+                    List.of(binding(true)),
+                    List.of(new ink.tuanzi.neomacros.fabric.web.v1.EventSubscriptionView("world:join", false, false)),
+                    List.of("hello"), List.of(), List.of());
+        }
+
+        @Override
+        public ink.tuanzi.neomacros.fabric.web.v1.KeybindsResponse keybinds() {
+            return new ink.tuanzi.neomacros.fabric.web.v1.KeybindsResponse(List.of(binding(true), binding(false)));
+        }
+
+        private static ink.tuanzi.neomacros.fabric.web.v1.KeybindingView binding(boolean attached) {
+            return new ink.tuanzi.neomacros.fabric.web.v1.KeybindingView("you.auto_welcome/main", "you.auto_welcome", "main",
+                    "key.keyboard.j", "keypress", List.of("alt"), "Say hello", attached);
+        }
+
+        @Override
+        public ink.tuanzi.neomacros.fabric.web.v1.MigrationPlan migrationPlan(String id) {
+            if (failure != null) {
+                throw failure;
+            }
+            if (id.equals("event/auto-welcome")) {
+                throw new ApiError(409, "migration_not_needed",
+                        "'" + id + "' already follows the package model");
+            }
+            return new ink.tuanzi.neomacros.fabric.web.v1.MigrationPlan("you.old_kit", true, null, "neomacro.yml",
+                    "package_id: \"you.old_kit\"\n", "{\n  \"package_id\": \"you.old_kit\"\n}\n",
+                    "index.js", "export function startup() {}\n", "function startup() {}\n",
+                    ink.tuanzi.neomacros.fabric.web.v1.MacroLifecycle.world, false, "1.0.0",
+                    List.of("startup is now the onLoad hook"));
+        }
+
+        @Override
+        public ink.tuanzi.neomacros.fabric.web.v1.MigrationResult applyMigration(String id) {
+            if (failure != null) {
+                throw failure;
+            }
+            migrations.add(id);
+            return new ink.tuanzi.neomacros.fabric.web.v1.MigrationResult(macroView(id, "old_kit", false),
+                    "C:\\config\\migration-backup\\you.old_kit\\20261205-000000-000",
+                    List.of("startup is now the onLoad hook"));
         }
 
         @Override
@@ -181,7 +238,7 @@ class WebApiIntegrationTest {
                 throw ApiError.notFound("unknown macro: " + id);
             }
             return new ink.tuanzi.neomacros.fabric.web.v1.FilesResponse(
-                    List.of("index.js", "lib/util.mjs", "neomacro.yml"),
+                    List.of("index.js", "lib/util.mjs", "neomacro.json"),
                     List.of("lib", "lib/deep"));
         }
 
@@ -227,30 +284,15 @@ class WebApiIntegrationTest {
         }
 
         @Override
-        public MacroView createMacro(String category, String author, String name, String description) {
+        public MacroView createMacro(String author, String name, String description, String lifecycle) {
             if (failure != null) {
                 throw failure;
             }
             String pkgId = author + "." + name;
-            return new MacroView(category + "/" + pkgId, pkgId,
-                    ink.tuanzi.neomacros.fabric.web.v1.MacroCategory.event,
-                    name, "0.0.1", author,
+            return new MacroView(pkgId, pkgId, name, "0.0.1", author,
                     ink.tuanzi.neomacros.fabric.web.v1.MacroLifecycle.world,
-                    true, false, null, List.of(), List.of(), List.of(), null);
-        }
-
-        @Override
-        public MacroView moveMacro(String from, String to) {
-            if (failure != null) {
-                throw failure;
-            }
-            macroMoves.add(from + "->" + to);
-            String pkg = from.contains("/") ? from.substring(from.indexOf('/') + 1) : from;
-            return new MacroView(to + "/" + pkg, pkg,
-                    ink.tuanzi.neomacros.fabric.web.v1.MacroCategory.event,
-                    pkg,
-                    "1.0.0", "you", ink.tuanzi.neomacros.fabric.web.v1.MacroLifecycle.world,
-                    true, false, null, List.of(), List.of(), List.of(), null);
+                    true, false, ink.tuanzi.neomacros.fabric.web.v1.MacroCompat.ok, null,
+                    List.of(), List.of(), MacroView.TriggerSummary.EMPTY, null);
         }
 
         @Override
@@ -925,12 +967,9 @@ class WebApiIntegrationTest {
     void theTaskSnapshotServesActiveAndHistoryAndStopWorks() throws Exception {
         StubBackend backend = start(DIRECT);
         var tasks = backend.tasks;
-        var finished = tasks.start("you.auto_welcome", "auto-welcome",
-                ink.tuanzi.neomacros.core.module.manifest.ScriptCategory.EVENT, "manual");
+        var finished = tasks.start("you.auto_welcome", "manual");
         tasks.stop(finished.taskId());
-        var running = tasks.start("you.uptime", "uptime",
-                ink.tuanzi.neomacros.core.module.manifest.ScriptCategory.SERVICES, "lifecycle");
-        tasks.countTrigger(running.taskId());
+        var running = tasks.start("you.uptime", "lifecycle");
 
         HttpResponse<String> response = signed("GET", "/api/v1/tasks", new byte[0]);
         assertEquals(200, response.statusCode());
@@ -938,9 +977,11 @@ class WebApiIntegrationTest {
         assertEquals(1, body.getAsJsonArray("active").size());
         assertEquals(1, body.getAsJsonArray("history").size());
         JsonObject runningEntry = body.getAsJsonArray("active").get(0).getAsJsonObject();
-        assertEquals("uptime", runningEntry.get("macro").getAsString());
+        // The package id names the task; a package has no type and no trigger count.
+        assertEquals("you.uptime", runningEntry.get("macro").getAsString());
         assertEquals("running", runningEntry.get("status").getAsString());
-        assertEquals(1, runningEntry.get("triggers").getAsInt());
+        assertFalse(runningEntry.has("triggers"));
+        assertFalse(runningEntry.has("category"));
 
         // Stop by id moves the task into history.
         HttpResponse<String> stop = signed("POST", "/api/v1/tasks/" + running.taskId() + "/stop",
@@ -967,12 +1008,10 @@ class WebApiIntegrationTest {
         JsonObject fresh = relaunchedBody.getAsJsonArray("active").get(0).getAsJsonObject();
         long freshId = fresh.get("id").getAsLong();
         assertTrue(freshId > running.taskId());
-        assertEquals("uptime", fresh.get("macro").getAsString());
+        assertEquals("you.uptime", fresh.get("macro").getAsString());
         assertEquals("running", fresh.get("status").getAsString());
-        assertEquals(0, fresh.get("triggers").getAsInt());
 
         // Restarting an active task stops the old id into history and replaces it with a new id.
-        tasks.countTrigger(freshId);
         HttpResponse<String> restarted = signed("POST",
                 "/api/v1/tasks/" + freshId + "/restart", new byte[0]);
         assertEquals(200, restarted.statusCode());
@@ -981,7 +1020,6 @@ class WebApiIntegrationTest {
         assertEquals(3, restartedBody.getAsJsonArray("history").size());
         JsonObject replaced = restartedBody.getAsJsonArray("active").get(0).getAsJsonObject();
         assertTrue(replaced.get("id").getAsLong() > freshId);
-        assertEquals(0, replaced.get("triggers").getAsInt());
 
         // Restarting an unknown id yields 404.
         assertEquals(404, signed("POST", "/api/v1/tasks/9999/restart", new byte[0]).statusCode());
@@ -1002,11 +1040,10 @@ class WebApiIntegrationTest {
         InputStream input = stream.body();
         readUntil(input, "\n\n");
 
-        backend.tasks.start("you.auto_welcome", "auto-welcome",
-                ink.tuanzi.neomacros.core.module.manifest.ScriptCategory.EVENT, "manual");
+        backend.tasks.start("you.auto_welcome", "manual");
         String frame = awaitEventFrame(input, "task:state");
         assertTrue(frame.contains("event: task:state"), frame);
-        assertTrue(frame.contains("\"macro\":\"auto-welcome\""), frame);
+        assertTrue(frame.contains("\"macro\":\"you.auto_welcome\""), frame);
         assertTrue(frame.contains("\"status\":\"running\""), frame);
 
         // Live SSE session tracks the paired device id and drops on revokeDevice.
@@ -1441,12 +1478,14 @@ class WebApiIntegrationTest {
     void macroCreateServesTheScaffoldView() throws Exception {
         start(DIRECT);
         byte[] body = Jsons.stringify(Map.of(
-                        "category", "event", "author", "tuanzi", "name", "shop_reporter"))
+                        "author", "tuanzi", "name", "shop_reporter", "lifecycle", "world"))
                 .getBytes(StandardCharsets.UTF_8);
         HttpResponse<String> response = signed("POST", "/api/v1/macros", body);
         assertEquals(200, response.statusCode());
         JsonObject view = JsonParser.parseString(response.body()).getAsJsonObject();
-        assertEquals("event/tuanzi.shop_reporter", view.get("id").getAsString());
+        assertEquals("tuanzi.shop_reporter", view.get("id").getAsString());
+        assertEquals("world", view.get("lifecycle").getAsString());
+        assertEquals("ok", view.get("compat").getAsString());
         assertEquals("tuanzi.shop_reporter", view.get("packageId").getAsString());
         assertEquals("0.0.1", view.get("version").getAsString());
     }
@@ -1477,8 +1516,9 @@ class WebApiIntegrationTest {
         JsonObject body = JsonParser.parseString(response.body()).getAsJsonObject();
         var files = body.getAsJsonArray("files");
         assertEquals(3, files.size());
-        assertEquals("neomacro.yml", files.get(2).getAsString());
+        assertEquals("index.js", files.get(0).getAsString());
         assertEquals("lib/util.mjs", files.get(1).getAsString());
+        assertEquals("neomacro.json", files.get(2).getAsString());
         var dirs = body.getAsJsonArray("dirs");
         assertEquals(2, dirs.size());
         assertEquals("lib", dirs.get(0).getAsString());
@@ -1537,18 +1577,87 @@ class WebApiIntegrationTest {
     }
 
     @Test
-    void macroMoveServesTheNewView() throws Exception {
+    void macroMoveIsGone() throws Exception {
+        start(DIRECT);
+        // A package has no type to change: the endpoint is not routed any more.
+        HttpResponse<String> response = signed("POST", "/api/v1/macros/move",
+                "{\"from\":\"a\",\"to\":\"services\"}".getBytes(StandardCharsets.UTF_8));
+        assertEquals(404, response.statusCode());
+        assertEquals("not_found",
+                JsonParser.parseString(response.body()).getAsJsonObject()
+                        .getAsJsonObject("error").get("code").getAsString());
+    }
+
+    @Test
+    void runtimeRegistryEndpointsServeThePackageStateAndTheKeybinds() throws Exception {
         StubBackend backend = start(DIRECT);
-        byte[] body = Jsons.stringify(Map.of("from", "keypress/shop-reporter",
-                "to", "services")).getBytes(StandardCharsets.UTF_8);
-        HttpResponse<String> response = signed("POST", "/api/v1/macros/move", body);
-        assertEquals(200, response.statusCode());
-        JsonObject view = JsonParser.parseString(response.body()).getAsJsonObject();
-        assertEquals("services/shop-reporter", view.get("id").getAsString());
-        assertEquals(List.of("keypress/shop-reporter->services"), backend.macroMoves);
-        assertEquals(422, signed("POST", "/api/v1/macros/move",
-                "{\"to\":\"services\"}".getBytes(StandardCharsets.UTF_8)).statusCode());
-        assertEquals(401, send("POST", "/api/v1/macros/move", body, null).statusCode());
+        HttpResponse<String> pkg = signed("GET", "/api/v1/runtime/packages/event%2Fauto-welcome",
+                new byte[0]);
+        assertEquals(200, pkg.statusCode());
+        JsonObject state = JsonParser.parseString(pkg.body()).getAsJsonObject();
+        assertEquals("you.auto_welcome", state.get("id").getAsString());
+        assertEquals(List.of("onInstall", "onLoad", "onUnload"), gsonStrings(state, "hooks"));
+        assertEquals(1, state.getAsJsonArray("keybindings").size());
+        assertEquals("you.auto_welcome/main",
+                state.getAsJsonArray("keybindings").get(0).getAsJsonObject().get("id").getAsString());
+        assertEquals(List.of("hello"), gsonStrings(state, "commands"));
+        assertEquals(List.of("event/auto-welcome"), backend.runtimeReads);
+
+        HttpResponse<String> missing = signed("GET", "/api/v1/runtime/packages/unknown",
+                new byte[0]);
+        assertEquals(404, missing.statusCode());
+
+        HttpResponse<String> keybinds = signed("GET", "/api/v1/keybinds", new byte[0]);
+        assertEquals(200, keybinds.statusCode());
+        JsonArray rows = JsonParser.parseString(keybinds.body()).getAsJsonObject()
+                .getAsJsonArray("keybindings");
+        assertEquals(2, rows.size());
+        assertEquals(true, rows.get(0).getAsJsonObject().get("attached").getAsBoolean());
+        assertEquals("Say hello", rows.get(0).getAsJsonObject().get("label").getAsString());
+        assertEquals(401, send("GET", "/api/v1/keybinds", new byte[0], null).statusCode());
+    }
+
+    @Test
+    void migrationEndpointsPlanAndApply() throws Exception {
+        StubBackend backend = start(DIRECT);
+        HttpResponse<String> plan = signed("GET", "/api/v1/macros/you.old_kit/migration",
+                new byte[0]);
+        assertEquals(200, plan.statusCode());
+        JsonObject planned = JsonParser.parseString(plan.body()).getAsJsonObject();
+        assertEquals(true, planned.get("applicable").getAsBoolean());
+        assertEquals("neomacro.yml", planned.get("manifestFileName").getAsString());
+        assertEquals("world", planned.get("lifecycle").getAsString());
+        assertEquals(List.of("startup is now the onLoad hook"), gsonStrings(planned, "notes"));
+        assertTrue(planned.get("entryAfter").getAsString().startsWith("function startup() {}"));
+        assertTrue(backend.migrations.isEmpty(), "a plan writes nothing");
+
+        HttpResponse<String> applied = signed("POST", "/api/v1/macros/you.old_kit/migration",
+                new byte[0]);
+        assertEquals(200, applied.statusCode());
+        JsonObject result = JsonParser.parseString(applied.body()).getAsJsonObject();
+        assertEquals("ok", result.getAsJsonObject("macro").get("compat").getAsString());
+        assertTrue(result.get("backupDir").getAsString().replace('\\', '/').startsWith(
+                "C:/config/migration-backup/you.old_kit/"));
+        assertEquals(List.of("you.old_kit"), backend.migrations);
+
+        // A current package answers 409 on both verbs.
+        HttpResponse<String> current = signed("GET",
+                "/api/v1/macros/event%2Fauto-welcome/migration", new byte[0]);
+        assertEquals(409, current.statusCode());
+        assertEquals("migration_not_needed",
+                JsonParser.parseString(current.body()).getAsJsonObject()
+                        .getAsJsonObject("error").get("code").getAsString());
+        assertEquals(401, send("GET", "/api/v1/macros/you.old_kit/migration", new byte[0], null)
+                .statusCode());
+    }
+
+    /** A JSON array of strings as a list. */
+    private static List<String> gsonStrings(JsonObject object, String member) {
+        List<String> out = new ArrayList<>();
+        for (var element : object.getAsJsonArray(member)) {
+            out.add(element.getAsString());
+        }
+        return out;
     }
 
     @Test
@@ -1709,7 +1818,8 @@ class WebApiIntegrationTest {
         JsonObject paths = doc.getAsJsonObject("paths");
         for (String path : new String[] {"/api/v1/meta", "/api/v1/pair", "/api/v1/state",
                 "/api/v1/macros", "/api/v1/macros/{id}/{action}", "/api/v1/macros/{id}",
-                "/api/v1/macros/move", "/api/v1/macros/{id}/files",
+                "/api/v1/macros/{id}/migration", "/api/v1/macros/{id}/files",
+                "/api/v1/runtime/packages/{id}", "/api/v1/keybinds",
                 "/api/v1/files/{path}", "/api/v1/files/move", "/api/v1/files/mkdir",
                 "/api/v1/files/reveal",
                 "/api/v1/devices", "/api/v1/devices/{id}",

@@ -5,7 +5,6 @@ import ink.tuanzi.neomacros.core.marketplace.MarketplaceIndex;
 import ink.tuanzi.neomacros.core.marketplace.ScriptVersionCompat;
 import ink.tuanzi.neomacros.core.marketplace.TarGzPackageExtractor;
 import ink.tuanzi.neomacros.core.module.manifest.MacroManifest;
-import ink.tuanzi.neomacros.core.module.manifest.ScriptCategory;
 import ink.tuanzi.neomacros.fabric.web.GameRunner;
 import ink.tuanzi.neomacros.fabric.web.http.ApiError;
 import ink.tuanzi.neomacros.fabric.web.v1.MacroView;
@@ -86,7 +85,7 @@ public final class MarketplaceService implements AutoCloseable {
     }
 
     /** Lightweight snapshot of one locally present macro folder for reconciliation. */
-    public record LocalMacro(String id, String packageId, String name, String category, Path folder) {
+    public record LocalMacro(String id, String packageId, String name, Path folder) {
     }
 
     /** Host operations implemented by {@link ink.tuanzi.neomacros.fabric.web.WebRuntime}. */
@@ -105,7 +104,7 @@ public final class MarketplaceService implements AutoCloseable {
          * {@code macros/<packageId>}, refreshes the module manager,
          * and returns the resulting {@link MacroView}. Runs on {@link GameRunner}.
          */
-        MacroView commitStagedPackage(Path stagingDir, ScriptCategory category, MacroManifest manifest,
+        MacroView commitStagedPackage(Path stagingDir, MacroManifest manifest,
                                       boolean enabled, boolean isUpdate, LocalMacro replacing);
 
         void deleteMacro(String idOrPackageId);
@@ -177,12 +176,6 @@ public final class MarketplaceService implements AutoCloseable {
         if (installedStore.remove(packageId)) {
             host.announceMarketplaceChanged();
         }
-    }
-
-    /** Called by WebRuntime when a macro moves to another category. */
-    public void onMacroMoved(String packageId, String newCategory) {
-        installedStore.updateCategory(packageId, newCategory);
-        host.announceMarketplaceChanged();
     }
 
     // ---- sources ------------------------------------------------------------
@@ -473,8 +466,7 @@ public final class MarketplaceService implements AutoCloseable {
         TarGzPackageExtractor.ExtractedPackage pkg;
         try {
             pkg = TarGzPackageExtractor.inspect(
-                    archive.bytes(), ScriptCategory.fromDirName(script.category()),
-                    script.id(), maxBytes, cfg.maxArchiveEntries,
+                    archive.bytes(), script.id(), maxBytes, cfg.maxArchiveEntries,
                     msg -> LOG.debug("preview manifest warning: {}", msg));
         } catch (IllegalArgumentException e) {
             throw ApiError.unprocessable("invalid package archive: " + e.getMessage());
@@ -530,7 +522,7 @@ public final class MarketplaceService implements AutoCloseable {
             }
             List<String> modified = InstalledScriptStore.detectLocalModifications(rec, local.folder());
             items.add(new MarketplaceInstalledItem(
-                    rec.packageId(), rec.name(), local.id(), local.category(),
+                    rec.packageId(), rec.name(), local.id(),
                     rec.sourceId(), sourceName, rec.installedVersion(), latest,
                     updateAvailable, !modified.isEmpty(), modified,
                     rec.installedAt(), rec.updatedAt(), rec.directUrl()));
@@ -568,8 +560,7 @@ public final class MarketplaceService implements AutoCloseable {
         TarGzPackageExtractor.ExtractedPackage pkg;
         try {
             pkg = TarGzPackageExtractor.inspect(
-                    archive.bytes(), ScriptCategory.fromDirName(script.category()),
-                    script.id(), maxBytes, cfg.maxArchiveEntries,
+                    archive.bytes(), script.id(), maxBytes, cfg.maxArchiveEntries,
                     msg -> LOG.warn("neomacros marketplace: {}", msg));
         } catch (IllegalArgumentException e) {
             throw ApiError.unprocessable("invalid package archive: " + e.getMessage());
@@ -600,7 +591,7 @@ public final class MarketplaceService implements AutoCloseable {
         TarGzPackageExtractor.ExtractedPackage pkg;
         try {
             pkg = TarGzPackageExtractor.inspect(
-                    archive.bytes(), null, null, maxBytes, cfg.maxArchiveEntries,
+                    archive.bytes(), null, maxBytes, cfg.maxArchiveEntries,
                     msg -> LOG.warn("neomacros marketplace: {}", msg));
         } catch (IllegalArgumentException e) {
             throw ApiError.unprocessable("invalid tar.gz script package: " + e.getMessage());
@@ -683,19 +674,19 @@ public final class MarketplaceService implements AutoCloseable {
                 }
 
                 MacroView macroView = host.commitStagedPackage(
-                        stagingDir, pkg.category(), manifest, enabled, isUpdate, existingMacro);
+                        stagingDir, manifest, enabled, isUpdate, existingMacro);
 
                 long now = System.currentTimeMillis();
                 long installedAt = existingRec != null ? existingRec.installedAt() : now;
                 InstalledScriptStore.InstalledRecord record = new InstalledScriptStore.InstalledRecord(
-                        packageId, manifest.name(), pkg.category().dirName(),
+                        packageId, manifest.name(),
                         sourceId, sourceUrl, installedVersion,
                         installedAt, now, archiveSha256, pkg.fileHashes(), directUrl);
                 installedStore.put(record);
                 host.announceMarketplaceChanged();
 
                 MarketplaceInstalledItem item = new MarketplaceInstalledItem(
-                        record.packageId(), record.name(), macroView.id(), record.category(),
+                        record.packageId(), record.name(), macroView.id(),
                         record.sourceId(), sourceName, record.installedVersion(), installedVersion,
                         false, false, List.of(), record.installedAt(), record.updatedAt(),
                         record.directUrl());

@@ -1,47 +1,83 @@
 package ink.tuanzi.neomacros.port;
 
+import ink.tuanzi.neomacros.port.model.KeyPress;
 import ink.tuanzi.neomacros.port.model.KeyPressEdge;
 
+import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * Input sources: keybind registration (surfaced in the vanilla controls
+ * Input sources: the package key bindings (surfaced in the vanilla controls
  * menu), raw key press/release streams, and the mouse wheel.
+ *
+ * <p>A key binding is a vanilla {@code KeyMapping} with a stable name,
+ * {@code neomacros.key.<package_id>.<name>}. The host registers it during
+ * client init for every binding the keybind registry remembers, which is
+ * before vanilla loads {@code options.txt} — that is what lets the player's
+ * own choice of key survive a restart. A binding registered later in the
+ * session is spliced in at runtime.</p>
  *
  * <p>Sinks run on the game main thread in registration order.</p>
  */
 public interface InputPort {
 
-    /**
-     * Registers a persistent keybind. {@code keyName} uses the vanilla
-     * translation-key form ({@code key.keyboard.k}); the binding appears in
-     * the controls menu and fires while the game dispatches input, on the
-     * main thread.
-     *
-     * @param keyName vanilla key translation key
-     * @param sink invoked on every press (click count semantics)
-     * @return an opaque handle for {@link #unregister(Object)}
-     */
-    Object registerKeybind(String keyName, Consumer<Integer> sink);
+    /** Vanilla mapping name prefix of every package key binding. */
+    String KEY_TRANSLATION_PREFIX = "neomacros.key.";
 
     /**
-     * Registers a sink for raw key presses of one key ({@code keyName} as
-     * above). Fires on press edge only.
+     * Ensures a key mapping named {@code translationKey} exists, bound to
+     * {@code key}. A mapping that exists already is left exactly as it is
+     * (in particular on the player's current key).
      */
-    void registerKeyPress(String keyName, Runnable sink);
+    default void ensureKeyMapping(String translationKey, String key) {
+        throw new UnsupportedOperationException("key mappings");
+    }
 
-    /** Removes a previously registered keybind or press listener. */
-    void unregister(Object handle);
+    /** The vanilla key currently bound to the mapping, or null when there is none. */
+    default String currentKey(String translationKey) {
+        return null;
+    }
 
     /**
-     * Registers one manifest-driven script binding keyed by the script's
-     * package id; rebinding the same package replaces its previous binding.
+     * Moves the mapping named {@code translationKey} onto {@code key}, in a
+     * way that survives a restart: a default the package changed must not be
+     * resurrected from the saved options on the next start and mistaken for
+     * the player's own choice.
      */
-    void registerScriptBinding(String packageId, String keyName, Consumer<Integer> sink);
+    default void rebindKeyMapping(String translationKey, String key) {
+        throw new UnsupportedOperationException("key mappings");
+    }
 
-    /** Removes one script's manifest-driven binding, if present. */
-    void unregisterScriptBinding(String packageId);
+    /**
+     * Delivers the mapping's presses to {@code handler}. With {@code on}
+     * {@code keypress} every vanilla click fires (repeats while held); with
+     * {@code keydown} / {@code keyup} only the raw edge fires, and only
+     * while every key in {@code modifiers} is held.
+     */
+    default void attachKeyHandler(String translationKey, Consumer<KeyPress> handler,
+                                  String on, List<String> modifiers) {
+    }
+
+    /** Detaches the handler of one binding; the mapping stays where the player left it. */
+    default void releaseKeyHandler(String translationKey) {
+    }
+
+    /**
+     * Gives the mapping the label the controls menu shows for it (empty
+     * when the package named none — the host falls back to the binding id).
+     */
+    default void labelKeyMapping(String translationKey, String label) {
+    }
+
+    /**
+     * Feeds one raw keyboard edge to the bindings attached to
+     * {@code keydown} / {@code keyup} (the host's key listener, after the
+     * cancellable key:press verdict). Bindings on other edges, on other
+     * keys, or whose modifiers are not all held stay silent.
+     */
+    default void fireRawKey(String keyName, int keyCode, boolean down) {
+    }
 
     /** Registers a sink for mouse wheel scroll events (positive = up). */
     void onScroll(Consumer<Double> sink);

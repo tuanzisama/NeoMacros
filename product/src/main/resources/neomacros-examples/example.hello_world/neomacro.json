@@ -1,0 +1,8 @@
+{
+  "package_id": "example.hello_world",
+  "name": "hello_world",
+  "version": "3.0.0",
+  "author": "example",
+  "description": "greets you on world join (event example)",
+  "lifecycle": "world"
+}

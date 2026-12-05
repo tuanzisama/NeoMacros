@@ -170,8 +170,7 @@ class PackageKeyMigratorTest {
         String author = packageId.substring(0, packageId.indexOf('.'));
         MacroManifest manifest = MacroManifest.from(new LinkedHashMap<>(Map.of(
                 "package_id", packageId, "name", name, "version", "1.0.0", "author", author)),
-                packageId + "/neomacro.yml", m -> { });
-        return new ScriptEntry(ScriptCategory.SERVICES, Path.of(packageId), manifest,
-                Path.of(packageId, "index.js"));
+                packageId + "/neomacro.json", m -> { });
+        return new ScriptEntry(Path.of(packageId), manifest, null, Path.of(packageId, "index.js"));
     }
 }
