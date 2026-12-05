@@ -16,6 +16,8 @@
 （doc-api 20 · ports 9 · core 751 · engine 72 · e2e 96 · product 162×4）。
 Phase 0 之后：1611 个，0 失败，0 错误，6 跳过（core 761 · engine 73 · product 163×4，其余模块与基线相同）。
 Phase 1 之后：1739 个，0 失败，0 错误，6 跳过（doc-api 20 · ports 9 · core 854 · engine 81 · e2e 99 · product 169×4）。
+Phase 2 之后：1757 个，0 失败，0 错误，6 跳过（core 859 · engine 92 · e2e 101 · product 169×4）。
+Phase 3 之后：1765 个，0 失败，0 错误，6 跳过（engine +8 服务通道用例）。
 
 ## Phase 0 — 主键迁移
 
@@ -60,25 +62,25 @@ Phase 0 留给本阶段的事项：Q1 已由用户在 2026-12-05 裁定（「按
 
 | ID | 任务 | 状态 | 提交 |
 | --- | --- | --- | --- |
-| C-1 | `Semver` / `SemverRange`：node-semver 取样向量全过 | 未开始 | |
-| C-2 | `DependencyResolver`：闭包、缺失、版本不满足、过深 | 未开始 | |
-| C-3 | `ModuleManager` 接入：`load` 前算闭包，缺依赖报结构化错误 | 未开始 | |
-| E-1 | SPI 三参 `openSession`、`ScriptSandboxFileSystem` 映射、`exports` 子路径规则 | 未开始 | |
-| E-2 | 引擎测试固化探针（上一版 §3 场景 + 本文 §15.3 的 T1–T6） | 未开始 | |
-| E-3 | e2e：真实引擎导入普通包与「激活写进 `onLoad`」的双用途包 | 未开始 | |
-| E-4 | 导入期间的登记门（§5.4 兜底） | 未开始 | |
-| E-5 | 信任哈希覆盖依赖闭包 | 未开始 | |
+| C-1 | `Semver` / `SemverRange`：node-semver 取样向量全过 | 已完成 | `06f9b10`（Phase 1 已落，SemverRangeTest 对齐 node-semver） |
+| C-2 | `DependencyResolver`：闭包、缺失、版本不满足、过深 | 已完成 | `06f9b10`。闭包/缺失/版本/深度/环 5 用例 + 引擎集成（缺失/版本） |
+| C-3 | `ModuleManager` 接入：`load` 前算闭包，缺依赖报结构化错误 | 已完成 | `06f9b10`。`resolvePackages` → 三参 `openSession`；`dependency_missing`/`dependency_version`/`dependency_depth` |
+| E-1 | SPI 三参 `openSession`、`ScriptSandboxFileSystem` 映射、`exports` 子路径规则 | 已完成 | `06f9b10`。bare specifier→包条目（exports["."] 优先）、`<id>/<sub>` 限定 exports 键、unknown-package 歧义提示、绝对路径限 moduleRoot∪映射包 |
+| E-2 | 引擎测试固化探针（上一版 §3 场景 + 本文 §15.3 的 T1–T6） | 已完成 | `06f9b10`。`PackageImportIntegrationTest` 11 用例（映射/子路径/exports 限制/传递/歧义/结构化错误/单次求值/逃逸拒绝/登记门/门关闭） |
+| E-3 | e2e：真实引擎导入普通包与「激活写进 `onLoad`」的双用途包 | 已完成 | `06f9b10`。`PackageImportScenariosTest` 2 用例（普通导入；双用途包导出可用、导入方副本不激活） |
+| E-4 | 导入期间的登记门（§5.4 兜底） | 已完成 | `06f9b10`。gate shim 捕获调用点（JS `new Error().stack`，命名空间只读→建视图 shim）；gate 活跃期依赖源内登记返回已取消句柄 + warn(文件:行)；入口自己的 helper 不受限；结算后不设限 |
+| E-5 | 信任哈希覆盖依赖闭包 | 已完成 | `06f9b10`。`NeoMacrosFabric.trustHash`：入口 + 每个依赖包全文件（排序）一起哈希；无依赖包哈希不变 |
 
 ## Phase 3 — 服务调用通道
 
 | ID | 任务 | 状态 | 提交 | 依赖 |
 | --- | --- | --- | --- | --- |
-| S-1 | 引擎 SPI：`callExportMember`、`listExportMembers` | 未开始 | | R-2 |
-| S-2 | 传输编解码与上限（`TransferCodec`） | 未开始 | | S-1 |
-| S-3 | `ServiceRegistry` 与生命周期接线 | 未开始 | | S-1 |
-| S-4 | `neo.services` 与 `ServiceError` | 未开始 | | S-3 |
-| S-5 | 超时、在途上限、卸载处理 | 未开始 | | S-4 |
-| S-6 | 运行态端点：服务列表、调用量 | 未开始 | | S-3 |
+| S-1 | 引擎 SPI：`callExportMember`、`listExportMembers` | 已完成 | `feda4d8` | R-2。成员调用等 Promise、结果/实参中性编解码、远端异常带 message+stack |
+| S-2 | 传输编解码与上限（`TransferCodec`） | 已完成 | `feda4d8` | S-1。JSON 形状限定（深度 16 / 256 KiB / 10000 元素；句柄、函数拒绝 not_transferable） |
+| S-3 | `ServiceRegistry` 与生命周期接线 | 已完成 | `feda4d8` | S-1。加载登记（exportKind(service)==VALUE 且有函数成员）、卸载移除、caller 按调用期间设置（AtomicReference，循环单线程）、入站调用等 onLoad 结算（拒绝也放行） |
+| S-4 | `neo.services` 与 `ServiceError` | 已完成 | `feda4d8` | S-3。call/use/has/list/caller；use 经 glue 门面（内建 timeout 走未暴露的 callWithTimeout）；拒绝渲染为带 code/service/method/remote 的 guest Error（同步契约抛错同形） |
+| S-5 | 超时、在途上限、卸载处理 | 已完成 | `feda4d8` | S-4。orTimeout → timeout；64 在途 → busy；卸载即登记移除 → not_running；ServiceRegistry.call 失败统一重锚到本调用的 service/method |
+| S-6 | 运行态端点：服务列表、调用量 | 已完成 | `feda4d8` | S-3。`GET /runtime/services`；golden 重录（新增路径+两 schema） |
 
 ## Phase 4 — 市场后端
 
