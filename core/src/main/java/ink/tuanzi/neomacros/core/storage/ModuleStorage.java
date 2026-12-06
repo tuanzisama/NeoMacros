@@ -64,12 +64,12 @@ public final class ModuleStorage {
     }
 
     /** Reads one value, or null when absent. */
-    public Object get(String key) {
+    public synchronized Object get(String key) {
         return data.get(key);
     }
 
     /** Writes one value and schedules a debounced save. */
-    public void put(String key, Object value) {
+    public synchronized void put(String key, Object value) {
         if (value == null) {
             data.remove(key);
         } else {
@@ -79,13 +79,13 @@ public final class ModuleStorage {
     }
 
     /** Removes one key and schedules a debounced save. */
-    public void delete(String key) {
+    public synchronized void delete(String key) {
         data.remove(key);
         scheduleSave();
     }
 
     /** Returns whether the key exists. */
-    public boolean has(String key) {
+    public synchronized boolean has(String key) {
         return data.containsKey(key);
     }
 
@@ -98,7 +98,7 @@ public final class ModuleStorage {
     }
 
     /** Writes the current map to disk immediately. */
-    public void flushNow() {
+    public synchronized void flushNow() {
         try {
             Files.createDirectories(file.getParent());
             Files.writeString(file, GSON.toJson(data) + "\n", StandardCharsets.UTF_8);
@@ -109,11 +109,20 @@ public final class ModuleStorage {
 
     /** Cancels any pending debounced write and flushes; safe to call twice. */
     public void close() {
-        if (pendingWrite != null) {
-            pendingWrite.cancel(false);
+        synchronized (this) {
+            if (pendingWrite != null) {
+                pendingWrite.cancel(false);
+            }
+            flushNow();
         }
-        flushNow();
         debounceExecutor.shutdown();
+        // A debounced flush already running on the executor still holds the
+        // monitor; wait for it so reopening the file sees the final content.
+        try {
+            debounceExecutor.awaitTermination(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /** Storage file name (with {@code .json}) for one module key (a package id, or a legacy bare name). */
