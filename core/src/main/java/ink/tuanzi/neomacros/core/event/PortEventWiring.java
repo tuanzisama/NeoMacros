@@ -139,12 +139,41 @@ public final class PortEventWiring {
     private PortEventWiring() {
     }
 
+    /** How long a world phase transition waits for the session hooks. */
+    private static final long SESSION_HOOK_TIMEOUT_MILLIS = 10_000;
+
     /** One lifecycle body on the module runner, or inline when it is null. */
     private static void phase(java.util.concurrent.Executor moduleRunner, Runnable body) {
         if (moduleRunner == null) {
             body.run();
         } else {
             moduleRunner.execute(body);
+        }
+    }
+
+    /**
+     * Runs one lifecycle body once the session hooks have settled, so a hook
+     * always lands before the world phase loads or unloads. An inline host
+     * (the E2E harness) waits on the calling thread and stays deterministic;
+     * a hosted run chains the body onto the module runner without blocking
+     * its caller, giving up on the hooks after a bounded wait so a wedged
+     * script cannot stall world transitions forever.
+     */
+    private static void phaseAfterSessionHooks(java.util.concurrent.CompletableFuture<Void> hooks,
+                                               java.util.concurrent.Executor moduleRunner, Runnable body) {
+        if (moduleRunner == null) {
+            try {
+                hooks.get(SESSION_HOOK_TIMEOUT_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+                // A failed or wedged hook must not block the phase transition.
+            }
+            body.run();
+        } else {
+            hooks.orTimeout(SESSION_HOOK_TIMEOUT_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .handle((result, error) -> null)
+                    .thenRun(() -> moduleRunner.execute(body));
         }
     }
 
@@ -190,18 +219,19 @@ public final class PortEventWiring {
         // switch, so they fire before the world phase loads and before it
         // unloads; world packages get onLoad and onUnload instead.
         adapter.lifecycle().onWorldJoin(() ->
-                phase(moduleRunner, () -> {
-                    modules.fireSessionHook(LifecycleHook.ON_WORLD_JOIN);
+                phaseAfterSessionHooks(modules.fireSessionHook(LifecycleHook.ON_WORLD_JOIN), moduleRunner, () -> {
                     modules.loadPhase(ScriptMeta.Lifecycle.WORLD);
                     bus.publish("world:join", new WorldJoinEvent(
                             ScriptApiEnvironment.adapter().client().serverInfo()
                                     .map(info -> info.address()).orElse(null)));
                 }));
         adapter.lifecycle().onWorldLeave(() -> {
-            modules.fireSessionHook(LifecycleHook.ON_WORLD_LEAVE);
+            java.util.concurrent.CompletableFuture<Void> hooks =
+                    modules.fireSessionHook(LifecycleHook.ON_WORLD_LEAVE);
             tracker.emitLeave();
             bus.publish("world:leave", new WorldLeaveEvent());
-            phase(moduleRunner, () -> modules.unloadPhase(ScriptMeta.Lifecycle.WORLD));
+            phaseAfterSessionHooks(hooks, moduleRunner,
+                    () -> modules.unloadPhase(ScriptMeta.Lifecycle.WORLD));
         });
         // A resource reload completes after game:start in production (the
         // fabric client-started hook runs while the boot loading overlay is

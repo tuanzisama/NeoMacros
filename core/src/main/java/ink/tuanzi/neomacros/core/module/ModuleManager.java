@@ -607,15 +607,18 @@ public final class ModuleManager implements AutoCloseable {
      * host calls it before the world phase loads or unloads, so only
      * packages that stay loaded across the switch receive it: a {@code
      * world} package is about to leave with the world and hears its
-     * {@code onUnload} instead of {@code onWorldLeave}.
+     * {@code onUnload} instead of {@code onWorldLeave}. The returned
+     * future completes when every notified package has settled its hook.
      */
-    public void fireSessionHook(LifecycleHook hook) {
+    public CompletableFuture<Void> fireSessionHook(LifecycleHook hook) {
+        List<CompletableFuture<Boolean>> pending = new ArrayList<>();
         for (LoadedModule module : loaded()) {
             if (hook == LifecycleHook.ON_WORLD_LEAVE && module.meta().lifecycle() == ScriptMeta.Lifecycle.WORLD) {
                 continue;
             }
-            notifyHook(module, hook, null);
+            pending.add(notifyHook(module, hook, null));
         }
+        return CompletableFuture.allOf(pending.toArray(new CompletableFuture[0]));
     }
 
     /** Loads every discovered, enabled package whose lifecycle matches the phase. */
