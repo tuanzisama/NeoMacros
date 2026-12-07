@@ -170,6 +170,30 @@ class PortEventWiringTest {
     }
 
     @Test
+    void quitRaisesTheShutdownGateUntilTheNextStart() {
+        var bus = new EventBus(catalog, Runnable::run);
+        var adapter = new StubAdapter();
+        var clock = new TickClock();
+        var runtime = runtime(adapter, bus);
+        try {
+            PortEventWiring.wire(adapter, bus,
+                    silentModules(runtime, dir.resolve("scripts-gate")), clock);
+            assertFalse(ink.tuanzi.neomacros.core.thread.RuntimeShutdown.isActive());
+
+            adapter.lifecyclePort.fireGameQuit();
+            assertTrue(ink.tuanzi.neomacros.core.thread.RuntimeShutdown.isActive(),
+                    "the quit handler raises the shutdown gate first");
+
+            adapter.lifecyclePort.fireGameStart();
+            assertFalse(ink.tuanzi.neomacros.core.thread.RuntimeShutdown.isActive(),
+                    "the next game start clears the gate");
+        } finally {
+            ink.tuanzi.neomacros.core.thread.RuntimeShutdown.reset();
+            runtime.close();
+        }
+    }
+
+    @Test
     void dimensionChangeAndTimeJumpPublish() {
         var published = new ArrayList<Published>();
         var bus = new EventBus(catalog, Runnable::run);
@@ -1318,6 +1342,8 @@ class PortEventWiringTest {
 
     private static final class StubLifecycle implements LifecyclePort {
         final List<Consumer<Long>> ticks = new CopyOnWriteArrayList<>();
+        final List<Runnable> starts = new CopyOnWriteArrayList<>();
+        final List<Runnable> quits = new CopyOnWriteArrayList<>();
         final List<Runnable> leaves = new CopyOnWriteArrayList<>();
         final List<Consumer<ink.tuanzi.neomacros.port.model.ResourcePackLoadData>>
                 resourcePacks = new CopyOnWriteArrayList<>();
@@ -1325,6 +1351,14 @@ class PortEventWiringTest {
 
         void fireTick(long tick) {
             ticks.forEach(s -> s.accept(tick));
+        }
+
+        void fireGameStart() {
+            starts.forEach(Runnable::run);
+        }
+
+        void fireGameQuit() {
+            quits.forEach(Runnable::run);
         }
 
         void fireWorldLeave() {
@@ -1355,10 +1389,12 @@ class PortEventWiringTest {
 
         @Override
         public void onGameStart(Runnable sink) {
+            starts.add(sink);
         }
 
         @Override
         public void onGameQuit(Runnable sink) {
+            quits.add(sink);
         }
 
         @Override

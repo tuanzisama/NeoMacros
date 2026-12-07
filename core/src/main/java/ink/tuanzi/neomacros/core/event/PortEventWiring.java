@@ -52,6 +52,7 @@ import ink.tuanzi.neomacros.core.event.def.world.WorldTimeEvent;
 import ink.tuanzi.neomacros.core.module.LifecycleHook;
 import ink.tuanzi.neomacros.core.module.ModuleManager;
 import ink.tuanzi.neomacros.core.module.ScriptMeta;
+import ink.tuanzi.neomacros.core.thread.RuntimeShutdown;
 import ink.tuanzi.neomacros.core.thread.TickClock;
 import ink.tuanzi.neomacros.port.NeomacrosAdapter;
 import ink.tuanzi.neomacros.port.model.EntitySnapshot;
@@ -203,6 +204,7 @@ public final class PortEventWiring {
         });
         adapter.lifecycle().onGameStart(() ->
                 phase(moduleRunner, () -> {
+                    RuntimeShutdown.reset();
                     modules.loadPhase(ScriptMeta.Lifecycle.ALWAYS);
                     bus.publish("game:start", new GameStartEvent());
                 }));
@@ -210,7 +212,13 @@ public final class PortEventWiring {
         // exiting, and a background unload could be cut off before storage
         // flushes. The one-off pause is invisible here.
         // Every loaded package receives onUnload at quit, whatever its lifecycle.
+        // The shutdown gate goes up first: from here the render thread no
+        // longer drains its task queue and ticks are dead, so script-facing
+        // main-thread dispatch must fast-return instead of queue-and-wait
+        // (an unload hook calling chat.log would otherwise burn a 2s timeout
+        // per call on both threads).
         adapter.lifecycle().onGameQuit(() -> {
+            RuntimeShutdown.begin();
             bus.publish("game:quit", new GameQuitEvent());
             modules.unloadAll();
             ScriptApiEnvironment.closeStorages();

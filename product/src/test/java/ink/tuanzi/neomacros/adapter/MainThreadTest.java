@@ -10,6 +10,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -62,5 +63,29 @@ class MainThreadTest {
         });
 
         assertNull(result);
+    }
+
+    @Test
+    void dropsOffThreadCallsWhileShuttingDown() {
+        List<Runnable> queued = new ArrayList<>();
+        boolean[] ran = {false};
+        try {
+            ink.tuanzi.neomacros.core.thread.RuntimeShutdown.begin();
+
+            String result = assertTimeoutPreemptively(Duration.ofMillis(500),
+                    () -> MainThread.runOn(() -> false, queued::add, () -> {
+                        ran[0] = true;
+                        return "never";
+                    }));
+
+            assertNull(result, "the render thread no longer drains its queue; fast-return null");
+            assertTrue(queued.isEmpty(), "the task must not be queued during shutdown");
+            assertFalse(ran[0]);
+        } finally {
+            ink.tuanzi.neomacros.core.thread.RuntimeShutdown.reset();
+        }
+
+        // The gate cleared: off-thread calls marshal again.
+        assertEquals("marshaled", MainThread.runOn(() -> false, Runnable::run, () -> "marshaled"));
     }
 }

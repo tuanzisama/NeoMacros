@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -99,5 +100,29 @@ class MainThreadSchedulerTest {
         MainThreadScheduler main = new MainThreadScheduler(null);
         assertFalse(main.isMainThread());
         assertDoesNotThrow(main::checkBlockingAllowed);
+    }
+
+    @Test
+    void shutdownSettlesSubmissionsWithoutQueueing() {
+        MainThreadScheduler main = new MainThreadScheduler(null);
+        boolean[] ran = {false};
+        try {
+            RuntimeShutdown.begin();
+            CompletableFuture<Object> done = main.submit(() -> {
+                ran[0] = true;
+                return "value";
+            });
+            assertTrue(done.isDone(), "the tick drain is dead during quit; settle immediately");
+            assertNull(done.join());
+            main.runQueuedTasks();
+            assertFalse(ran[0], "the task must never be queued during shutdown");
+        } finally {
+            RuntimeShutdown.reset();
+        }
+        // After the gate clears, submissions queue again.
+        CompletableFuture<Object> queued = main.submit(() -> "value");
+        assertFalse(queued.isDone(), "queued until the main thread drains");
+        main.runQueuedTasks();
+        assertEquals("value", queued.join());
     }
 }

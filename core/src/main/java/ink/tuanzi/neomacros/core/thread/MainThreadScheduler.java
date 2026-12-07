@@ -46,9 +46,18 @@ public final class MainThreadScheduler {
         return joinDepth.get() > 0;
     }
 
-    /** Submits a task to run on the game main thread. */
+    /**
+     * Submits a task to run on the game main thread. During the game quit
+     * (the {@link RuntimeShutdown} gate) the tick-driven drain is dead, so
+     * the task would never run: the future settles with null immediately to
+     * keep an unload hook awaiting it from burning its whole budget.
+     */
     public CompletableFuture<Object> submit(Callable<?> task) {
         CompletableFuture<Object> future = new CompletableFuture<>();
+        if (RuntimeShutdown.isActive()) {
+            future.complete(null);
+            return future;
+        }
         queue.add(new BridgedTask(task, future));
         return future;
     }

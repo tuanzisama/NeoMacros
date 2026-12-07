@@ -1,5 +1,6 @@
 package ink.tuanzi.neomacros.adapter;
 
+import ink.tuanzi.neomacros.core.thread.RuntimeShutdown;
 import net.minecraft.client.Minecraft;
 
 import java.util.concurrent.CompletableFuture;
@@ -38,7 +39,11 @@ public final class MainThread {
 
     /**
      * Runs {@code task} inline when already on the target thread; otherwise
-     * schedules it on {@code executor} and waits up to two seconds.
+     * schedules it on {@code executor} and waits up to two seconds. During
+     * the game quit (the {@link RuntimeShutdown} gate) the render thread is
+     * inside the quit handler and no longer drains its queue, so a queued
+     * task could never run: it is dropped and the call returns null instead
+     * of burning the timeout on both threads.
      */
     static <T> T runOn(BooleanSupplier onTargetThread, Executor executor, Supplier<T> task) {
         if (onTargetThread.getAsBoolean()) {
@@ -47,6 +52,9 @@ public final class MainThread {
             } catch (Throwable t) {
                 return null;
             }
+        }
+        if (RuntimeShutdown.isActive()) {
+            return null;
         }
         CompletableFuture<T> done = new CompletableFuture<>();
         executor.execute(() -> {

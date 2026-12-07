@@ -295,17 +295,24 @@ public final class LoadedModule implements AutoCloseable {
         this.taskId = taskId;
     }
 
+    /** An unload (hook + release) slower than this is called out in the warn channel. */
+    private static final long SLOW_UNLOAD_WARN_MILLIS = 1_000;
+
     /**
      * Unloads: runs {@code onUnload} (bounded), then the release hooks on
      * the context loop, unsubscribes everything, then closes the context.
-     * Idempotent.
+     * Idempotent. Both waits are bounded; timeouts and slow unloads surface
+     * in the warn channel with the package id, so a wedged teardown is
+     * visible in the log instead of a silent multi-second stall.
      */
     @Override
     public void close() {
         if (context.isClosed()) {
             return;
         }
+        long start = System.currentTimeMillis();
         runUnloadHook();
+        long afterHook = System.currentTimeMillis();
         var done = new java.util.concurrent.CompletableFuture<Void>();
         context.loop().execute(() -> {
             try {
@@ -321,12 +328,16 @@ public final class LoadedModule implements AutoCloseable {
                 done.complete(null);
             }
         });
+        boolean releaseTimedOut = false;
         try {
             done.get(5, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } catch (TimeoutException | ExecutionException ignored) {
-            // teardown proceeds even when the loop is stuck
+        } catch (TimeoutException e) {
+            releaseTimedOut = true;
+            unloadErrorSink.accept(releaseTimeoutError());
+        } catch (ExecutionException e) {
+            // per-hook failures are already swallowed above; teardown proceeds
         }
         subscriptions.forEach(Subscription::unsubscribe);
         subscriptions.clear();
@@ -342,6 +353,12 @@ public final class LoadedModule implements AutoCloseable {
             } catch (Throwable ignored) {
                 // unload must not fail because the engine session is already gone
             }
+        }
+        long elapsed = System.currentTimeMillis() - start;
+        if (releaseTimedOut || elapsed >= SLOW_UNLOAD_WARN_MILLIS) {
+            warnSink.accept("unload of '" + id() + "' took " + elapsed + "ms (onUnload hook "
+                    + (afterHook - start) + "ms, release hooks " + (System.currentTimeMillis() - afterHook)
+                    + "ms)" + (releaseTimedOut ? "; release hooks did not settle within 5s" : ""));
         }
     }
 
@@ -377,6 +394,12 @@ public final class LoadedModule implements AutoCloseable {
     private ScriptError unloadTimeoutError() {
         return new ScriptError("lifecycle hook 'onUnload' of '" + id() + "' did not settle within "
                 + describe(unloadTimeout) + "; unloading anyway", null, source.toString(),
+                null, null, ScriptError.HOOK_FAILED);
+    }
+
+    private ScriptError releaseTimeoutError() {
+        return new ScriptError("release hooks of '" + id()
+                + "' did not settle within 5s; unloading anyway", null, source.toString(),
                 null, null, ScriptError.HOOK_FAILED);
     }
 
